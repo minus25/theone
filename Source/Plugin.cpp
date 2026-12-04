@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <cmath>
+#include <cstring>
 
 class SynthVoice final : public juce::SynthesiserVoice {
 public:
@@ -71,25 +72,92 @@ public:
  int getNumPrograms()override{return 1;} int getCurrentProgram()override{return 0;}
  void setCurrentProgram(int)override{} const juce::String getProgramName(int)override{return "Init";}
  void changeProgramName(int,const juce::String&)override{}
- void getStateInformation(juce::MemoryBlock& d)override{auto x=state.copyState().createXml();copyXmlToBinary(*x,d);}
- void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n))state.replaceState(juce::ValueTree::fromXml(*x));}
+ void importPreset(const juce::File& file) {
+  importMessage = "Import mislukt.";
+  if (!file.existsAsFile() || file.getSize() <= 0 || file.getSize() > 64 * 1024 * 1024) { importMessage = "Bestand ontbreekt, is leeg of groter dan 64 MB."; return; }
+  juce::MemoryBlock bytes; if (!file.loadFileAsData(bytes)) { importMessage = "Bestand kon niet worden gelezen."; return; }
+  const auto ext = file.getFileExtension().toLowerCase();
+  juce::String format = "Onbekend formaat", status = "bronbestand bewaard";
+  juce::StringArray notes; juce::StringPairArray fields; int parsed = 0, applied = 0;
+  const auto* p = static_cast<const juce::uint8*>(bytes.getData()); const auto n = bytes.getSize();
+  auto setActual = [this](const juce::String& id, float v) { if (auto* q = state.getParameter(id)) q->setValueNotifyingHost(q->convertTo0to1(v)); };
+  auto key = [](juce::String x) { return x.toLowerCase().removeCharacters(" _-./\\:"); };
+  if (ext == ".h2p") {
+   format = "u-he H2P (Diva e.a.)";
+   auto txt = juce::String::fromUTF8(static_cast<const char*>(bytes.getData()), (int)n);
+   for (auto line : juce::StringArray::fromLines(txt)) {
+    line = line.trim(); if (line.isEmpty() || line.startsWithChar('#') || line.startsWithChar(';')) continue;
+    int eq = line.indexOfChar('='); if (eq <= 0) continue;
+    auto k0 = line.substring(0,eq).trim(), v0 = line.substring(eq+1).trim();
+    if (k0.isEmpty() || v0.isEmpty() || k0.length()>128 || v0.length()>256) continue;
+    fields.set(k0,v0); ++parsed; auto k = key(k0); float v = v0.getFloatValue();
+    if (k == "name" || k == "presetname") continue;
+    if (k.contains("cutoff") || k == "vcfcutoff" || k == "filterfreq") { setActual("C", v >= 0 && v <= 1 ? 100.0f + v*17900.0f : juce::jlimit(100.0f,18000.0f,v)); ++applied; }
+    else if (k.contains("attack") && (k.contains("amp") || k == "attack" || k.contains("env"))) { setActual("A", v >= 0 && v <= 1 ? v*2.0f : juce::jlimit(0.001f,2.0f,v)); ++applied; }
+    else if (k.contains("release") && (k.contains("amp") || k == "release" || k.contains("env"))) { setActual("R", v >= 0 && v <= 1 ? 0.03f+v*4.97f : juce::jlimit(0.03f,5.0f,v)); ++applied; }
+    else if (k == "volume" || k == "mastervolume" || k == "masterlevel") { setActual("V",juce::jlimit(0.05f,1.0f,v)); ++applied; }
+    else if (k.contains("detune") || k == "unison") { setActual("D",v >= 0 && v <= 1 ? v*30.0f : juce::jlimit(0.0f,30.0f,v)); ++applied; }
+   }
+   status = parsed ? "tekstvelden uitgelezen" : "geen leesbare key/value-velden";
+   notes.add("Alle bronvelden blijven bewaard. Alleen herkenbare parameters zijn naar de beperkte doelknoppen vertaald; oscillator-, modulatie- en effectstructuren zijn nog niet volledig omgezet.");
+  } else if (ext == ".fxp" || ext == ".fxb") {
+   format = "VST2 FXP/FXB (Serum 1 / Sylenth1 e.a.)";
+   if (n >= 60 && std::memcmp(p,"CcnK",4)==0) {
+    auto kind = juce::String::fromUTF8(reinterpret_cast<const char*>(p+8),4);
+    if (kind == "FxCk") {
+     auto count = (juce::uint32(p[24])<<24)|(juce::uint32(p[25])<<16)|(juce::uint32(p[26])<<8)|juce::uint32(p[27]);
+     if (count <= 4096 && 56u + size_t(count)*4u <= n) {
+      for (juce::uint32 i=0;i<count;++i) { auto off=56+i*4; juce::uint32 bits=(juce::uint32(p[off])<<24)|(juce::uint32(p[off+1])<<16)|(juce::uint32(p[off+2])<<8)|juce::uint32(p[off+3]); float f; std::memcpy(&f,&bits,4); if(std::isfinite(f)) fields.set("vst2.parameter."+juce::String(i),juce::String(f,8)); }
+      parsed=(int)count; status="generieke VST2-parameters uitgelezen";
+     }
+    }
+   }
+   notes.add("Vendor-specifieke FXP-chunks zijn byte voor byte bewaard. Zonder geverifieerde Serum/Sylenth-parameterkaart worden parameterindexen niet geraden of verkeerd toegewezen.");
+  } else if (ext == ".serumpreset") {
+   format = "Serum 2";
+   if (n >= 13 && std::memcmp(p,"XferJson\0",9)==0) {
+    size_t len=(size_t(p[9])|(size_t(p[10])<<8)|(size_t(p[11])<<16)|(size_t(p[12])<<24)), off=13;
+    if (len>0 && len<=n-off && len<=1024*1024) { auto j=juce::JSON::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(p+off),(int)len)); if(auto* o=j.getDynamicObject()){parsed=o->getProperties().size();status="Serum 2 metadata uitgelezen";} }
+   }
+   notes.add("De gecomprimeerde Serum-engine-state, wavetables en modulatiematrix zijn nog niet naar de eigen synth-engine vertaald.");
+  } else if (ext == ".syx" || ext == ".mid" || ext == ".midi") { format="Virus C / MIDI SysEx"; notes.add("De volledige MIDI/SysEx-data is bewaard. De Virus C decoder moet model, command, checksum en parameterindeling nog valideren."); }
+  else if (ext == ".spf" || ext == ".sbf" || ext == ".spf2") { format="Spire"; notes.add("Spire-bestand herkend en byte voor byte bewaard; versiegebonden decoder ontbreekt nog."); }
+  else if (ext == ".nxs" || ext == ".nxp" || ext == ".nksf") { format="Nexus / NKS"; notes.add("Presetbestand bewaard. Gelicentieerde expansiesamples en de Nexus-engine zitten niet automatisch in dit bestand."); }
+  else notes.add("Onbekend presetformaat; originele bytes zijn bewaard.");
+  importedPreset = juce::ValueTree("ImportedPreset");
+  importedPreset.setProperty("sourceFormat",format,nullptr); importedPreset.setProperty("sourceFileName",file.getFileName(),nullptr);
+  importedPreset.setProperty("importStatus",status,nullptr); importedPreset.setProperty("originalBytesBase64",bytes.toBase64Encoding(),nullptr);
+  juce::ValueTree parsedTree("ParsedParameters");
+  for(int i=0;i<fields.size();++i){juce::ValueTree v("Parameter");v.setProperty("name",fields.getAllKeys()[i],nullptr);v.setProperty("value",fields.getAllValues()[i],nullptr);parsedTree.addChild(v,-1,nullptr);}
+  importedPreset.addChild(parsedTree,-1,nullptr);
+  importMessage=file.getFileName()+" | "+format+" | "+status+" | velden: "+juce::String(parsed)+" | toegepast: "+juce::String(applied);
+  for(auto& note:notes) importMessage+="\n"+note;
+ }
+ juce::String getImportMessage() const { return importMessage; }
+
+ void getStateInformation(juce::MemoryBlock& d)override{auto tree=state.copyState();tree.addChild(importedPreset.createCopy(),-1,nullptr);if(auto x=tree.createXml())copyXmlToBinary(*x,d);}
+ void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n)){auto tree=juce::ValueTree::fromXml(*x);auto imported=tree.getChildWithName("ImportedPreset");if(imported.isValid())importedPreset=imported.createCopy();tree.removeChild(imported,nullptr);state.replaceState(tree);}}
+ juce::ValueTree importedPreset{"ImportedPreset"}; juce::String importMessage{"Nog geen preset geïmporteerd."};
  juce::Synthesiser synth;
 };
 class UniversalEditor final:public juce::AudioProcessorEditor{
 public:
  explicit UniversalEditor(UniversalProcessor& p):AudioProcessorEditor(p),proc(p){
-  setSize(680,390); title.setText("UNIVERSAL SYNTH",juce::dontSendNotification);addAndMakeVisible(title);
+  setSize(680,485); title.setText("UNIVERSAL SYNTH",juce::dontSendNotification);addAndMakeVisible(title);
   const char* ids[]={"V","C","D","A","R"}; const char* names[]={"Volume","Filter","Detune","Attack","Release"};
   for(int i=0;i<5;++i){sliders[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);sliders[i].setTextBoxStyle(juce::Slider::TextBoxBelow,false,70,20);addAndMakeVisible(sliders[i]);labels[i].setText(names[i],juce::dontSendNotification);labels[i].setJustificationType(juce::Justification::centred);addAndMakeVisible(labels[i]);attach[i]=std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.state,ids[i],sliders[i]);}
   const char* styles[]={"EMOTIONAL","AGGRESSIVE","FULL"};for(int i=0;i<3;++i){buttons[i].setButtonText(styles[i]);addAndMakeVisible(buttons[i]);buttons[i].onClick=[this,i]{style(i);};}
   generate.setButtonText("GENERATE");addAndMakeVisible(generate);generate.onClick=[this]{auto r=juce::Random();set("V",r.nextFloat()*0.5f+0.4f);set("C",r.nextFloat()*14000+1500);set("D",r.nextFloat()*24);set("A",r.nextFloat()*0.25f);set("R",r.nextFloat()*2+0.2f);style(r.nextInt(3));};
+  import.setButtonText("IMPORT PRESET");addAndMakeVisible(import);import.onClick=[this]{choosePreset();};
+  status.setText(proc.getImportMessage(),juce::dontSendNotification);status.setJustificationType(juce::Justification::topLeft);status.setColour(juce::Label::textColourId,juce::Colour(0xffc7d0da));addAndMakeVisible(status);
  }
  void set(const char* id,float v){auto* q=proc.state.getParameter(id);q->setValueNotifyingHost(q->convertTo0to1(v));}
  void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("R",3.8f);set("D",18);set("C",6500);}else if(i==1){set("A",0.001f);set("R",0.22f);set("D",4);set("C",11000);}else{set("A",0.015f);set("R",1.1f);set("D",22);set("C",14500);}}
  void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff11151d));g.setColour(juce::Colour(0xff8ce6d0));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,2);}
- void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<5;++i){int x=22+i*130;labels[i].setBounds(x,75,120,24);sliders[i].setBounds(x,100,120,130);}for(int i=0;i<3;++i)buttons[i].setBounds(30+i*215,270,195,42);generate.setBounds(180,330,320,42);}
+ void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<5;++i){int x=22+i*130;labels[i].setBounds(x,75,120,24);sliders[i].setBounds(x,100,120,130);}for(int i=0;i<3;++i)buttons[i].setBounds(20+i*150,260,140,38);generate.setBounds(480,260,180,38);import.setBounds(20,315,180,38);status.setBounds(20,365,640,105);}
 private:
- UniversalProcessor& proc;juce::Label title;juce::Slider sliders[5];juce::Label labels[5];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[5];juce::TextButton buttons[3],generate;
+ void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Kies een synthpreset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.nksf;*.nxs;*.nxp");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
+ UniversalProcessor& proc;juce::Label title,status;juce::Slider sliders[5];juce::Label labels[5];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[5];juce::TextButton buttons[3],generate,import;std::unique_ptr<juce::FileChooser> chooser;
 };
 juce::AudioProcessorEditor* UniversalProcessor::createEditor(){return new UniversalEditor(*this);}
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new UniversalProcessor();}
