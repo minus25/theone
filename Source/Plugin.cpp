@@ -335,7 +335,7 @@ public:
       const auto lower=name.toLowerCase();
       const bool presetFile=lower.endsWith(".spf2")||lower.endsWith(".spf")||lower.endsWith(".nxp")||lower.endsWith(".nxs")||lower.endsWith(".nxp_config")||lower.endsWith(".json")||lower.endsWith(".xml")||lower.endsWith(".nxp_config");
       if(!presetFile)continue;
-      std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(entry));
+      std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(z));
       if(!stream)continue;juce::MemoryBlock item;stream->readIntoMemoryBlock(item,8*1024*1024);
       if(applyJson(item.getData(),item.getSize(),(isSpire?"spire.":"nexus.")+name+".")){++presetEntries;decoded=true;}
      }
