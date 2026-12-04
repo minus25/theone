@@ -10,7 +10,7 @@ struct Reader {
  const juce::uint8*p;size_t n,pos=0;
  juce::uint64 arg(int a){if(a<24)return a;int z=a==24?1:a==25?2:a==26?4:a==27?8:0;if(!z||z>n-pos){pos=n;return 0;}juce::uint64 v=0;while(z--)v=(v<<8)|p[pos++];return v;}
  Reader(const void*d,size_t z):p((const juce::uint8*)d),n(z){}
- juce::var get(int depth=0){if(depth>40||pos>=n)return {};int h=p[pos++],m=h>>5,a=h&31;
+ juce::var get(int depth=0){if(depth>40||pos>=n)return {};const int h=p[pos++];const int m=h>>5,a=h&31;
  if(m==0)return (juce::int64)arg(a);if(m==1)return (juce::int64)(-1-(juce::int64)arg(a));
  if(m==2||m==3){auto z=arg(a);if(z>n-pos||z>8*1024*1024){pos=n;return {};}if(m==3){auto v=juce::String::fromUTF8((const char*)p+pos,(int)z);pos+=z;return v;}juce::String v;for(size_t i=0;i<z;++i)v+=juce::String::toHexString((int)p[pos+i]).paddedLeft('0',2);pos+=z;return v;}
  if(m==4){auto z=arg(a);if(z>100000){pos=n;return {};}juce::Array<juce::var>v;while(z--&&pos<n)v.add(get(depth+1));return juce::var(v);}
