@@ -18,4 +18,4 @@ juce_add_plugin(UniversalSynth
 target_sources(UniversalSynth PRIVATE Source/Plugin.cpp)
 target_compile_features(UniversalSynth PRIVATE cxx_std_20)
 target_compile_definitions(UniversalSynth PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(UniversalSynth PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags juce::juce_recommended_lto_flags zstd_static)
+target_link_libraries(UniversalSynth PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags juce::juce_recommended_lto_flags libzstd_static)
