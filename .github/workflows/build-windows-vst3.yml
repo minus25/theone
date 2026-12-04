@@ -19,8 +19,15 @@ jobs:
         run: |
           $p = Get-ChildItem -Path build -Recurse -Directory -Filter "Universal Synth.vst3" | Select-Object -First 1
           if (-not $p) { throw "VST3 bundle not found" }
-          Compress-Archive -Path $p.FullName -DestinationPath Universal-Synth-Windows-x64-VST3.zip -Force
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item -LiteralPath $p.FullName -Destination package -Recurse
+          $moduleInfo = Join-Path package "Universal Synth.vst3\Contents\Resources\moduleinfo.json"
+          if (Test-Path $moduleInfo) {
+            $content = Get-Content -LiteralPath $moduleInfo -Raw
+            $content = [regex]::Replace($content, ',(\s*[}\]])', '$1')
+            Set-Content -LiteralPath $moduleInfo -Value $content -Encoding utf8NoBOM
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Universal-Synth-Windows-x64-VST3
-          path: Universal-Synth-Windows-x64-VST3.zip
+          path: package/
