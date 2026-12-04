@@ -279,7 +279,7 @@ public:
    else notes.add("Voor dit vendor-formaat is nog geen gevalideerde parameterdecoder beschikbaar; brondata blijft behouden.");
   } else if (ext == ".serumpreset") {
    format="Serum 2";
-   if(n>=25&&std::memcmp(p,"XferJson\\0",9)==0){
+   if(n>=25&&std::memcmp(p,"XferJson\0",9)==0){
     const juce::uint32 jsonLen=juce::uint32(p[9])|(juce::uint32(p[10])<<8)|(juce::uint32(p[11])<<16)|(juce::uint32(p[12])<<24);
     const size_t jsonOffset=17;
     if(jsonLen>0&&jsonLen<=1024*1024&&jsonLen<=n-jsonOffset&&n-jsonOffset-(size_t)jsonLen>=8){
