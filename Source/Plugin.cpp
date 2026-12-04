@@ -103,42 +103,51 @@ public:
   } else if (ext == ".fxp" || ext == ".fxb") {
    format = "VST2 FXP/FXB (Serum 1 / Sylenth1 e.a.)";
    if (n >= 60 && std::memcmp(p,"CcnK",4)==0) {
-    auto kind = juce::String::fromUTF8(reinterpret_cast<const char*>(p+8),4);
-    auto pluginId = juce::String::fromUTF8(reinterpret_cast<const char*>(p+16),4);
-    if (kind == "FPCh" && pluginId == "XfsX" && n >= 64) {
-     const auto chunkLength = (juce::uint32(p[56])<<24)|(juce::uint32(p[57])<<16)|(juce::uint32(p[58])<<8)|juce::uint32(p[59]);
-     if (chunkLength > 0 && chunkLength <= n-60) {
-      juce::MemoryInputStream compressed(p+60,chunkLength,false);
-      juce::GZIPDecompressorInputStream decoder(&compressed,false,juce::GZIPDecompressorInputStream::zlibFormat);
-      juce::MemoryBlock raw;
-      decoder.readIntoMemoryBlock(raw,8*1024*1024);
-      if (raw.getSize() > 0x3460 + 46*4) {
-       const auto* q=static_cast<const juce::uint8*>(raw.getData());
-       auto serumFloat=[&](size_t offset){juce::uint32 bits=juce::uint32(q[offset])|(juce::uint32(q[offset+1])<<8)|(juce::uint32(q[offset+2])<<16)|(juce::uint32(q[offset+3])<<24);float v=0;std::memcpy(&v,&bits,4);return v;};
-       const int ids[]={0,1,35,36,37,38,39,45,46};
-       const char* names[]={"mastervol","a_vol","env1_atk_ms","env1_hold_ms","env1_dec_s","env1_sus","env1_rel_ms","fil_cutoff","fil_reso"};
-       for(int i=0;i<9;++i){float v=serumFloat(0x3460+size_t(ids[i])*4);if(std::isfinite(v))fields.set(juce::String("serum1.")+names[i],juce::String(v,8));}
-       const float master=serumFloat(0x3460);
-       const float attackMs=serumFloat(0x3460+35*4);
-       const float releaseMs=serumFloat(0x3460+39*4);
-       const float cutoff=serumFloat(0x3460+45*4);
-       if(std::isfinite(master)){setActual("V",juce::jlimit(0.05f,1.0f,master));++applied;}
-       if(std::isfinite(attackMs)){setActual("A",juce::jlimit(0.001f,2.0f,attackMs/1000.0f));++applied;}
-       if(std::isfinite(releaseMs)){setActual("R",juce::jlimit(0.03f,5.0f,releaseMs/1000.0f));++applied;}
-       if(std::isfinite(cutoff)){setActual("C",cutoff>=0.0f&&cutoff<=1.0f?100.0f+cutoff*17900.0f:juce::jlimit(100.0f,18000.0f,cutoff));++applied;}
-       parsed=9;status="Serum 1 zlib-klankdata en kernparameters uitgelezen";
-      } else notes.add("Serum 1 zlib-blok is uitgepakt, maar de verwachte parameterzone ontbreekt of is te kort.");
-     } else notes.add("Serum 1 FXP chunklengte is ongeldig.");
-    } else if (kind == "FxCk") {
+    auto kind=juce::String::fromUTF8(reinterpret_cast<const char*>(p+8),4);
+    auto pluginId=juce::String::fromUTF8(reinterpret_cast<const char*>(p+16),4);
+    const auto chunkLength=(juce::uint32(p[56])<<24)|(juce::uint32(p[57])<<16)|(juce::uint32(p[58])<<8)|juce::uint32(p[59]);
+    if(kind=="FPCh" && pluginId=="XfsX" && chunkLength>0 && chunkLength<=n-60) {
+     juce::MemoryInputStream compressed(p+60,chunkLength,false);
+     juce::GZIPDecompressorInputStream decoder(&compressed,false,juce::GZIPDecompressorInputStream::zlibFormat);
+     juce::MemoryBlock raw; decoder.readIntoMemoryBlock(raw,8*1024*1024);
+     if(raw.getSize()>0x3460+46*4) {
+      const auto* q=static_cast<const juce::uint8*>(raw.getData());
+      auto getF=[&](size_t o){juce::uint32 bits=juce::uint32(q[o])|(juce::uint32(q[o+1])<<8)|(juce::uint32(q[o+2])<<16)|(juce::uint32(q[o+3])<<24);float v=0;std::memcpy(&v,&bits,4);return v;};
+      const int ids[]={0,1,35,36,37,38,39,45,46};const char* names[]={"mastervol","a_vol","env1_atk_ms","env1_hold_ms","env1_dec_s","env1_sus","env1_rel_ms","fil_cutoff","fil_reso"};
+      for(int i=0;i<9;++i){float v=getF(0x3460+size_t(ids[i])*4);if(std::isfinite(v))fields.set(juce::String("serum1.")+names[i],juce::String(v,8));}
+      float master=getF(0x3460), atk=getF(0x3460+35*4), rel=getF(0x3460+39*4), cut=getF(0x3460+45*4);
+      if(std::isfinite(master)){setActual("V",juce::jlimit(0.05f,1.0f,master));++applied;}
+      if(std::isfinite(atk)){setActual("A",juce::jlimit(0.001f,2.0f,atk/1000.0f));++applied;}
+      if(std::isfinite(rel)){setActual("R",juce::jlimit(0.03f,5.0f,rel/1000.0f));++applied;}
+      if(std::isfinite(cut)){setActual("C",cut>=0&&cut<=1?100.0f+cut*17900.0f:juce::jlimit(100.0f,18000.0f,cut));++applied;}
+      parsed=9;status="Serum 1 zlib-klankdata en kernparameters uitgelezen";
+     } else notes.add("Serum 1 chunk is uitgepakt, maar de verwachte parameterzone ontbreekt.");
+    } else if(kind=="FPCh" && pluginId=="syl1" && chunkLength>0 && chunkLength<=n-60) {
+     const auto* q=p+60;
+     if(chunkLength>=20+990 && std::memcmp(q,"1lys",4)==0) {
+      auto getF=[&](size_t o){juce::uint32 bits=juce::uint32(q[o])|(juce::uint32(q[o+1])<<8)|(juce::uint32(q[o+2])<<16)|(juce::uint32(q[o+3])<<24);float v=0;std::memcpy(&v,&bits,4);return v;};
+      const size_t base=20;
+      const float attack=getF(base+20), release=getF(base+28), cutoff=getF(base+188), volume=getF(base+292), detune=getF(base+344);
+      const char* names[]={"ampEnvAAttack","ampEnvARelease","filterACutoff","mainVolume","oscA1Detune"};
+      const float vals[]={attack,release,cutoff,volume,detune};
+      for(int i=0;i<5;++i)if(std::isfinite(vals[i]))fields.set(juce::String("sylenth1.")+names[i],juce::String(vals[i],8));
+      if(std::isfinite(volume)){setActual("V",juce::jlimit(0.05f,1.0f,volume/10.0f));++applied;}
+      if(std::isfinite(attack)){setActual("A",juce::jlimit(0.001f,2.0f,attack/5.0f));++applied;}
+      if(std::isfinite(release)){setActual("R",juce::jlimit(0.03f,5.0f,release/2.0f));++applied;}
+      if(std::isfinite(cutoff)){setActual("C",juce::jlimit(100.0f,18000.0f,cutoff));++applied;}
+      if(std::isfinite(detune)){setActual("D",juce::jlimit(0.0f,30.0f,detune*3.0f));++applied;}
+      parsed=5;status="Sylenth1 FXP-parameters uitgelezen";
+     } else notes.add("Sylenth1 FXP-header herkend, maar de inhoudsversie of lengte wijkt af; bron is bewaard.");
+    } else if(kind=="FxCk") {
      const auto count=(juce::uint32(p[24])<<24)|(juce::uint32(p[25])<<16)|(juce::uint32(p[26])<<8)|juce::uint32(p[27]);
      if(count<=4096 && 56u+size_t(count)*4u<=n) {
       for(juce::uint32 i=0;i<count;++i){const auto off=56+i*4;const juce::uint32 bits=(juce::uint32(p[off])<<24)|(juce::uint32(p[off+1])<<16)|(juce::uint32(p[off+2])<<8)|juce::uint32(p[off+3]);float f=0;std::memcpy(&f,&bits,4);if(std::isfinite(f))fields.set("vst2.parameter."+juce::String(i),juce::String(f,8));}
       parsed=(int)count;status="generieke VST2-parameters uitgelezen";
      }
-    } else notes.add("Dit FXP/FXB-bestand is geen herkenbare Serum 1 of generieke parameterpreset. De volledige bron blijft bewaard.");
+    } else notes.add("Dit FXP/FXB-bestand is geen ondersteunde Serum 1- of Sylenth1-preset. De volledige bron blijft bewaard.");
    } else notes.add("Geen geldige CcnK-header gevonden. De bronbytes zijn wel in de projectsessie bewaard.");
-   if(format.contains("Serum 1") && applied>0) notes.add("Serum 1: mastervolume, amp-envelope attack/release en filter-cutoff zijn naar de eigen synth vertaald. Overige parameters en wavetable-inhoud blijven bewaard maar zijn nog niet volledig nagebouwd.");
-   else notes.add("Sylenth1 en andere vendor-specifieke FXP-chunks zijn byte voor byte bewaard. Hun interne parameterindeling vraagt een aparte, geverifieerde decoder.");
+   if(applied>0)notes.add("De herkende basisparameters zijn naar de eigen synth vertaald; complexe oscillator-, modulatie- en effectstructuren zijn niet één-op-één overgenomen.");
+   else notes.add("Voor dit vendor-formaat is nog geen gevalideerde parameterdecoder beschikbaar; brondata blijft behouden.");
   } else if (ext == ".serumpreset") {
    format = "Serum 2";
    if (n >= 13 && std::memcmp(p,"XferJson\0",9)==0) {
@@ -146,7 +155,27 @@ public:
     if (len>0 && len<=n-off && len<=1024*1024) { auto j=juce::JSON::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(p+off),(int)len)); if(auto* o=j.getDynamicObject()){parsed=o->getProperties().size();status="Serum 2 metadata uitgelezen";} }
    }
    notes.add("De gecomprimeerde Serum-engine-state, wavetables en modulatiematrix zijn nog niet naar de eigen synth-engine vertaald.");
-  } else if (ext == ".syx" || ext == ".mid" || ext == ".midi") { format="Virus C / MIDI SysEx"; notes.add("De volledige MIDI/SysEx-data is bewaard. De Virus C decoder moet model, command, checksum en parameterindeling nog valideren."); }
+  } else if (ext == ".syx") {
+   format="Access Virus C SysEx";
+   bool found=false;
+   for(size_t i=0;i+266<=n && !found;++i) {
+    if(p[i]!=0xF0||p[i+1]!=0x00||p[i+2]!=0x20||p[i+3]!=0x33||p[i+4]!=0x01||p[i+6]!=0x10)continue;
+    size_t end=i+265; bool hasChecksum=false;
+    if(end<n && p[end]==0x7F && end+1<n && p[end+1]==0xF7) { hasChecksum=true; ++end; }
+    else if(end<n && p[end]==0xF7) {}
+    else continue;
+    if(end-i+1!=(hasChecksum?267u:266u))continue;
+    if(hasChecksum){unsigned sum=0;for(size_t k=i+5;k<i+265;++k)sum+=p[k];if((sum&0x7F)!=p[i+265]){notes.add("Virus C SysEx-checksum klopt niet; patch niet toegepast.");continue;}}
+    const auto* d=p+i+9;
+    for(int k=0;k<256;++k)fields.set(juce::String(k<128?"virus.pageA.":"virus.pageB.")+juce::String(k%128),juce::String(d[k]));
+    juce::String nm;for(int k=0;k<10;++k){const auto ch=d[240+k];if(ch>=32&&ch<127)nm+=(juce::juce_wchar)ch;}if(nm.trim().isNotEmpty())presetName=nm.trim();
+    const float cutoff=d[40]/127.0f, attack=d[59]/127.0f, release=d[63]/127.0f, volume=d[91]/127.0f, detune=d[98]/127.0f;
+    setActual("C",100.0f+cutoff*17900.0f);setActual("A",0.001f+attack*attack*1.999f);setActual("R",0.03f+release*release*4.97f);setActual("V",juce::jlimit(0.05f,1.0f,volume));setActual("D",detune*30.0f);
+    applied=5;parsed=256;status="Virus C single-dump parameters en patchnaam uitgelezen";found=true;
+   }
+   if(!found)notes.add("Geen geldige Virus C single-program SysEx-dump gevonden. De bytes blijven bewaard.");
+   else notes.add("256 Virus C single parameters zijn bewaard. Cutoff, amp attack/release, patchvolume en unison-detune zijn naar de eigen synth vertaald; envelope-tijdschaling en filtercurve zijn benaderingen.");
+  } else if (ext == ".mid" || ext == ".midi") { format="MIDI-bestand"; notes.add("MIDI-bestand byte voor byte bewaard; embedded SysEx events worden nog niet uitgepakt."); }
   else if (ext == ".spf" || ext == ".sbf" || ext == ".spf2") { format="Spire"; notes.add("Spire-bestand herkend en byte voor byte bewaard; versiegebonden decoder ontbreekt nog."); }
   else if (ext == ".nxs" || ext == ".nxp" || ext == ".nksf") { format="Nexus / NKS"; notes.add("Presetbestand bewaard. Gelicentieerde expansiesamples en de Nexus-engine zitten niet automatisch in dit bestand."); }
   else notes.add("Onbekend presetformaat; originele bytes zijn bewaard.");
