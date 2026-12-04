@@ -279,28 +279,43 @@ public:
    else notes.add("Voor dit vendor-formaat is nog geen gevalideerde parameterdecoder beschikbaar; brondata blijft behouden.");
   } else if (ext == ".serumpreset") {
    format="Serum 2";
-   if(n>=25&&std::memcmp(p,"XferJson\0",9)==0){
-    juce::uint64 jl=0;for(int z=0;z<8;++z)jl|=(juce::uint64(p[9+z])<<(8*z));size_t jo=17;
-    if(jl>0&&jl<=1024*1024&&jl<=n-jo&&n-jo-(size_t)jl>=8){
-     auto meta=juce::JSON::parse(juce::String::fromUTF8((const char*)p+jo,(int)jl));if(auto*o=meta.getDynamicObject()){auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(nm.isNotEmpty())presetName=nm;}
-     size_t so=jo+(size_t)jl;juce::uint32 rawSize=juce::uint32(p[so])|(juce::uint32(p[so+1])<<8)|(juce::uint32(p[so+2])<<16)|(juce::uint32(p[so+3])<<24);juce::uint32 ver=juce::uint32(p[so+4])|(juce::uint32(p[so+5])<<8)|(juce::uint32(p[so+6])<<16)|(juce::uint32(p[so+7])<<24);
-     size_t zo=so+8,zl=n-zo;if(ver==2&&rawSize>0&&rawSize<=32*1024*1024&&zl){
-      juce::MemoryBlock raw((size_t)rawSize);size_t got=ZSTD_decompress(raw.getData(),rawSize,p+zo,zl);
-      if(!ZSTD_isError(got)&&got==rawSize){
-       presetdecode::Reader reader(raw.getData(),raw.getSize());auto root=reader.get();
-       std::function<void(const juce::var&,juce::String)> walk;
-       walk=[&](const juce::var&v,juce::String module){
-        if(auto*o=v.getDynamicObject())for(auto&pr:o->getProperties()){auto k=pr.name.toString(),nk=key(k);auto val=pr.value;if(val.isObject()||val.isArray()){walk(val,k=="plainParams"?module:k);continue;}double d=presetdecode::num(val);if(!std::isfinite(d))continue;fields.set("serum2."+module+"."+k,val.toString());++parsed;auto m=module.toLowerCase();
-         if(m.startsWith("env0")&&nk.contains("attack")){float x=(float)(0.001+std::pow(juce::jlimit(0.0,1.0,d),2.2)*1.999);setActual("A",juce::jlimit(0.001f,2.0f,x));++applied;}
-         else if(m.startsWith("env0")&&nk.contains("decay")){float x=(float)(0.01+std::pow(juce::jlimit(0.0,1.0,d),1.8)*3.99);setActual("DEC",juce::jlimit(0.01f,4.0f,x));++applied;}
-         else if(m.startsWith("env0")&&nk.contains("sustain")){setActual("SUS",juce::jlimit(0.0f,1.0f,(float)d));++applied;}
-         else if(m.startsWith("env0")&&nk.contains("release")){float x=(float)(0.03+std::pow(juce::jlimit(0.0,1.0,d),2)*4.97);setActual("R",juce::jlimit(0.03f,5.0f,x));++applied;}
-         else if((m.startsWith("voicefilter0")||m.startsWith("filter0"))&&nk.contains("cutoff")){float x=(float)(100+juce::jlimit(0.0,1.0,d)*17900);setActual("C",juce::jlimit(100.0f,18000.0f,x));++applied;}
-         else if(m.startsWith("oscillator0")&&nk.contains("detune")){setActual("D",juce::jlimit(0.0f,30.0f,(float)(d*30)));++applied;}
-        }else if(auto*ar=v.getArray())for(auto&x:*ar)walk(x,module);
-       };walk(root,"root");status="Serum 2 CBOR/Zstandard-klankdata gedecodeerd";notes.add("Moduleparameters uitgelezen; herkenbare basisinstellingen vertaald. Wavetables, samples, FX-routes en volledige modulatiematrix worden niet identiek gereproduceerd.");
-      }else notes.add("Serum 2 Zstandard-data kon niet worden uitgepakt.");
-     }else notes.add("Serum 2-versie of gedeclareerde klankdatagrootte wordt niet ondersteund.");
+   if(n>=25&&std::memcmp(p,"XferJson\\0",9)==0){
+    const juce::uint32 jsonLen=juce::uint32(p[9])|(juce::uint32(p[10])<<8)|(juce::uint32(p[11])<<16)|(juce::uint32(p[12])<<24);
+    const size_t jsonOffset=17;
+    if(jsonLen>0&&jsonLen<=1024*1024&&jsonLen<=n-jsonOffset&&n-jsonOffset-(size_t)jsonLen>=8){
+     auto meta=juce::JSON::parse(juce::String::fromUTF8((const char*)p+jsonOffset,(int)jsonLen));
+     if(auto*o=meta.getDynamicObject()){auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(nm.isNotEmpty())presetName=nm;}
+     const size_t headerOffset=jsonOffset+(size_t)jsonLen;
+     const juce::uint32 compressedLen=juce::uint32(p[headerOffset])|(juce::uint32(p[headerOffset+1])<<8)|(juce::uint32(p[headerOffset+2])<<16)|(juce::uint32(p[headerOffset+3])<<24);
+     const juce::uint32 version=juce::uint32(p[headerOffset+4])|(juce::uint32(p[headerOffset+5])<<8)|(juce::uint32(p[headerOffset+6])<<16)|(juce::uint32(p[headerOffset+7])<<24);
+     const size_t payloadOffset=headerOffset+8;
+     const size_t payloadAvailable=n-payloadOffset;
+     if(version==2&&compressedLen>0&&compressedLen<=payloadAvailable){
+      const size_t payloadLen=(size_t)compressedLen;
+      const unsigned long long frameSize=ZSTD_getFrameContentSize(p+payloadOffset,payloadLen);
+      if(frameSize!=ZSTD_CONTENTSIZE_ERROR){
+       const size_t capacity=frameSize==ZSTD_CONTENTSIZE_UNKNOWN?32u*1024u*1024u:(size_t)frameSize;
+       if(capacity>0&&capacity<=32u*1024u*1024u){
+        juce::MemoryBlock raw(capacity);
+        const size_t got=ZSTD_decompress(raw.getData(),capacity,p+payloadOffset,payloadLen);
+        if(!ZSTD_isError(got)&&got>0&&got<=capacity){
+         presetdecode::Reader reader(raw.getData(),got);auto root=reader.get();
+         std::function<void(const juce::var&,juce::String)> walk;
+         walk=[&](const juce::var&v,juce::String module){
+          if(auto*o=v.getDynamicObject())for(auto&pr:o->getProperties()){auto k=pr.name.toString(),nk=key(k);auto val=pr.value;if(val.isObject()||val.isArray()){walk(val,k=="plainParams"?module:k);continue;}double d=presetdecode::num(val);if(!std::isfinite(d))continue;fields.set("serum2."+module+"."+k,val.toString());++parsed;auto m=module.toLowerCase();
+           if(m.startsWith("env0")&&nk.contains("attack")){float x=(float)(0.001+std::pow(juce::jlimit(0.0,1.0,d),2.2)*1.999);setActual("A",juce::jlimit(0.001f,2.0f,x));++applied;}
+           else if(m.startsWith("env0")&&nk.contains("decay")){float x=(float)(0.01+std::pow(juce::jlimit(0.0,1.0,d),1.8)*3.99);setActual("DEC",juce::jlimit(0.01f,4.0f,x));++applied;}
+           else if(m.startsWith("env0")&&nk.contains("sustain")){setActual("SUS",juce::jlimit(0.0f,1.0f,(float)d));++applied;}
+           else if(m.startsWith("env0")&&nk.contains("release")){float x=(float)(0.03+std::pow(juce::jlimit(0.0,1.0,d),2)*4.97);setActual("R",juce::jlimit(0.03f,5.0f,x));++applied;}
+           else if((m.startsWith("voicefilter0")||m.startsWith("filter0"))&&nk.contains("cutoff")){float x=(float)(100+juce::jlimit(0.0,1.0,d)*17900);setActual("C",juce::jlimit(100.0f,18000.0f,x));++applied;}
+           else if(m.startsWith("oscillator0")&&nk.contains("detune")){setActual("D",juce::jlimit(0.0f,30.0f,(float)(d*30)));++applied;}
+          }else if(auto*ar=v.getArray())for(auto&x:*ar)walk(x,module);
+         };
+         walk(root,"root");status="Serum 2 CBOR/Zstandard-klankdata gedecodeerd";notes.add("Moduleparameters uitgelezen; herkenbare basisinstellingen vertaald. Wavetables, samples, FX-routes en volledige modulatiematrix worden niet identiek gereproduceerd.");
+        }else notes.add("Serum 2 Zstandard-payload kon niet worden gedecomprimeerd binnen de 32 MB veiligheidslimiet.");
+       }else notes.add("Serum 2-uitgepakte klankdata is groter dan de 32 MB veiligheidslimiet.");
+      }else notes.add("Serum 2 Zstandard-payload heeft geen geldige frame-header.");
+     }else notes.add("Serum 2-versie of gecomprimeerde payloadlengte wordt niet ondersteund.");
     }else notes.add("Serum 2 JSON-header is ongeldig of onvolledig.");
    }else notes.add("Geen geldige Serum 2 XferJson-header gevonden.");
    if(applied==0)status="Serum 2-bestand herkend; metadata/bron bewaard, geen basisparameter gemapt.";
