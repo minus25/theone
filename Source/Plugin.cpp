@@ -106,6 +106,7 @@ public:
    if (n >= 60 && std::memcmp(p,"CcnK",4)==0) {
     auto kind=juce::String::fromUTF8(reinterpret_cast<const char*>(p+8),4);
     auto pluginId=juce::String::fromUTF8(reinterpret_cast<const char*>(p+16),4);
+    auto headerName=juce::String::fromUTF8(reinterpret_cast<const char*>(p+28),28).trim(); if(headerName.isNotEmpty())presetName=headerName;
     const auto chunkLength=(juce::uint32(p[56])<<24)|(juce::uint32(p[57])<<16)|(juce::uint32(p[58])<<8)|juce::uint32(p[59]);
     if(kind=="FPCh" && pluginId=="XfsX" && chunkLength>0 && chunkLength<=n-60) {
      juce::MemoryInputStream compressed(p+60,chunkLength,false);
@@ -152,10 +153,12 @@ public:
   } else if (ext == ".serumpreset") {
    format = "Serum 2";
    if (n >= 13 && std::memcmp(p,"XferJson\0",9)==0) {
-    size_t len=(size_t(p[9])|(size_t(p[10])<<8)|(size_t(p[11])<<16)|(size_t(p[12])<<24)), off=13;
-    if (len>0 && len<=n-off && len<=1024*1024) { auto j=juce::JSON::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(p+off),(int)len)); if(auto* o=j.getDynamicObject()){parsed=o->getProperties().size();status="Serum 2 metadata uitgelezen";} }
+    size_t off=13, len=0;
+    if(n>=17){juce::uint64 wide=0;for(int b=0;b<8;++b)wide|=(juce::uint64(p[9+b])<<(8*b));if(wide>0&&wide<=n-17&&wide<=1024*1024){off=17;len=(size_t)wide;}}
+    if(len==0){const size_t narrow=size_t(p[9])|(size_t(p[10])<<8)|(size_t(p[11])<<16)|(size_t(p[12])<<24);if(narrow>0&&narrow<=n-13&&narrow<=1024*1024){off=13;len=narrow;}}
+    if(len>0){auto j=juce::JSON::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(p+off),(int)len));if(auto* o=j.getDynamicObject()){parsed=o->getProperties().size();auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(nm.isNotEmpty())presetName=nm;status="Serum 2 metadata uitgelezen";}}
    }
-   notes.add("De gecomprimeerde Serum-engine-state, wavetables en modulatiematrix zijn nog niet naar de eigen synth-engine vertaald.");
+   notes.add("De JSON-metadata is uitgelezen. De gecomprimeerde CBOR/Zstandard-klankstate, wavetables en modulatiematrix zijn nog niet naar de eigen synth-engine vertaald.");
   } else if (ext == ".syx") {
    format="Access Virus C SysEx";
    bool found=false;
