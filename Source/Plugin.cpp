@@ -2,6 +2,24 @@
 #include <cmath>
 #include <cstring>
 
+#include <zstd.h>
+#include <functional>
+#include <limits>
+namespace presetdecode {
+struct Reader {
+ const juce::uint8*p;size_t n,pos=0;
+ juce::uint64 arg(int a){if(a<24)return a;int z=a==24?1:a==25?2:a==26?4:a==27?8:0;if(!z||z>n-pos){pos=n;return 0;}juce::uint64 v=0;while(z--)v=(v<<8)|p[pos++];return v;}
+ Reader(const void*d,size_t z):p((const juce::uint8*)d),n(z){}
+ juce::var get(int depth=0){if(depth>40||pos>=n)return {};int h=p[pos++],m=h>>5,a=h&31;
+ if(m==0)return (juce::int64)arg(a);if(m==1)return (juce::int64)(-1-(juce::int64)arg(a));
+ if(m==2||m==3){auto z=arg(a);if(z>n-pos||z>8*1024*1024){pos=n;return {};}if(m==3){auto v=juce::String::fromUTF8((const char*)p+pos,(int)z);pos+=z;return v;}juce::String v;for(size_t i=0;i<z;++i)v+=juce::String::toHexString((int)p[pos+i]).paddedLeft('0',2);pos+=z;return v;}
+ if(m==4){auto z=arg(a);if(z>100000){pos=n;return {};}juce::Array<juce::var>v;while(z--&&pos<n)v.add(get(depth+1));return juce::var(v);}
+ if(m==5){auto z=arg(a);if(z>100000){pos=n;return {};}auto*o=new juce::DynamicObject();while(z--&&pos<n){auto k=get(depth+1),v=get(depth+1);o->setProperty(k.toString(),v);}return juce::var(o);}
+ if(m==6){arg(a);return get(depth+1);}if(m==7){if(a==20)return false;if(a==21)return true;if(a==22||a==23)return {};if(a==26&&n-pos>=4){juce::uint32 b=0;for(int i=0;i<4;++i)b=(b<<8)|p[pos++];float v;std::memcpy(&v,&b,4);return std::isfinite(v)?juce::var((double)v):juce::var();}if(a==27&&n-pos>=8){juce::uint64 b=0;for(int i=0;i<8;++i)b=(b<<8)|p[pos++];double v;std::memcpy(&v,&b,8);return std::isfinite(v)?juce::var(v):juce::var();}}return {};}
+};
+double num(const juce::var&v){if(v.isString())return v.toString().getDoubleValue();if(v.isDouble())return (double)v;if(v.isInt())return (int)v;if(v.isInt64())return (juce::int64)v;return std::numeric_limits<double>::quiet_NaN();}
+}
+
 class SynthVoice final : public juce::SynthesiserVoice {
 public:
  explicit SynthVoice(juce::AudioProcessorValueTreeState& s):state(s){}
@@ -162,14 +180,32 @@ public:
    if(applied>0)notes.add("De herkende basisparameters zijn naar de eigen synth vertaald; complexe oscillator-, modulatie- en effectstructuren zijn niet één-op-één overgenomen.");
    else notes.add("Voor dit vendor-formaat is nog geen gevalideerde parameterdecoder beschikbaar; brondata blijft behouden.");
   } else if (ext == ".serumpreset") {
-   format = "Serum 2";
-   if (n >= 13 && std::memcmp(p,"XferJson\0",9)==0) {
-    size_t off=13, len=0;
-    if(n>=17){juce::uint64 wide=0;for(int b=0;b<8;++b)wide|=(juce::uint64(p[9+b])<<(8*b));if(wide>0&&wide<=n-17&&wide<=1024*1024){off=17;len=(size_t)wide;}}
-    if(len==0){const size_t narrow=size_t(p[9])|(size_t(p[10])<<8)|(size_t(p[11])<<16)|(size_t(p[12])<<24);if(narrow>0&&narrow<=n-13&&narrow<=1024*1024){off=13;len=narrow;}}
-    if(len>0){auto j=juce::JSON::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(p+off),(int)len));if(auto* o=j.getDynamicObject()){parsed=o->getProperties().size();auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(nm.isNotEmpty())presetName=nm;status="Serum 2 metadata uitgelezen";}}
-   }
-   notes.add("De JSON-metadata is uitgelezen. De gecomprimeerde CBOR/Zstandard-klankstate, wavetables en modulatiematrix zijn nog niet naar de eigen synth-engine vertaald.");
+   format="Serum 2";
+   if(n>=25&&std::memcmp(p,"XferJson\0",9)==0){
+    juce::uint64 jl=0;for(int z=0;z<8;++z)jl|=(juce::uint64(p[9+z])<<(8*z));size_t jo=17;
+    if(jl>0&&jl<=1024*1024&&jl<=n-jo&&n-jo-(size_t)jl>=8){
+     auto meta=juce::JSON::parse(juce::String::fromUTF8((const char*)p+jo,(int)jl));if(auto*o=meta.getDynamicObject()){auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(nm.isNotEmpty())presetName=nm;}
+     size_t so=jo+(size_t)jl;juce::uint32 rawSize=juce::uint32(p[so])|(juce::uint32(p[so+1])<<8)|(juce::uint32(p[so+2])<<16)|(juce::uint32(p[so+3])<<24);juce::uint32 ver=juce::uint32(p[so+4])|(juce::uint32(p[so+5])<<8)|(juce::uint32(p[so+6])<<16)|(juce::uint32(p[so+7])<<24);
+     size_t zo=so+8,zl=n-zo;if(ver==2&&rawSize>0&&rawSize<=32*1024*1024&&zl){
+      juce::MemoryBlock raw((size_t)rawSize);size_t got=ZSTD_decompress(raw.getData(),rawSize,p+zo,zl);
+      if(!ZSTD_isError(got)&&got==rawSize){
+       presetdecode::Reader reader(raw.getData(),raw.getSize());auto root=reader.get();
+       std::function<void(const juce::var&,juce::String)> walk;
+       walk=[&](const juce::var&v,juce::String module){
+        if(auto*o=v.getDynamicObject())for(auto&pr:o->getProperties()){auto k=pr.name.toString(),nk=key(k);auto val=pr.value;if(val.isObject()||val.isArray()){walk(val,k=="plainParams"?module:k);continue;}double d=presetdecode::num(val);if(!std::isfinite(d))continue;fields.set("serum2."+module+"."+k,val.toString());++parsed;auto m=module.toLowerCase();
+         if(m.startsWith("env0")&&nk.contains("attack")){float x=(float)(0.001+std::pow(juce::jlimit(0.0,1.0,d),2.2)*1.999);setActual("A",juce::jlimit(0.001f,2.0f,x));++applied;}
+         else if(m.startsWith("env0")&&nk.contains("decay")){float x=(float)(0.01+std::pow(juce::jlimit(0.0,1.0,d),1.8)*3.99);setActual("DEC",juce::jlimit(0.01f,4.0f,x));++applied;}
+         else if(m.startsWith("env0")&&nk.contains("sustain")){setActual("SUS",juce::jlimit(0.0f,1.0f,(float)d));++applied;}
+         else if(m.startsWith("env0")&&nk.contains("release")){float x=(float)(0.03+std::pow(juce::jlimit(0.0,1.0,d),2)*4.97);setActual("R",juce::jlimit(0.03f,5.0f,x));++applied;}
+         else if((m.startsWith("voicefilter0")||m.startsWith("filter0"))&&nk.contains("cutoff")){float x=(float)(100+juce::jlimit(0.0,1.0,d)*17900);setActual("C",juce::jlimit(100.0f,18000.0f,x));++applied;}
+         else if(m.startsWith("oscillator0")&&nk.contains("detune")){setActual("D",juce::jlimit(0.0f,30.0f,(float)(d*30)));++applied;}
+        }else if(auto*ar=v.getArray())for(auto&x:*ar)walk(x,module);
+       };walk(root,"root");status="Serum 2 CBOR/Zstandard-klankdata gedecodeerd";notes.add("Moduleparameters uitgelezen; herkenbare basisinstellingen vertaald. Wavetables, samples, FX-routes en volledige modulatiematrix worden niet identiek gereproduceerd.");
+      }else notes.add("Serum 2 Zstandard-data kon niet worden uitgepakt.");
+     }else notes.add("Serum 2-versie of gedeclareerde klankdatagrootte wordt niet ondersteund.");
+    }else notes.add("Serum 2 JSON-header is ongeldig of onvolledig.");
+   }else notes.add("Geen geldige Serum 2 XferJson-header gevonden.");
+   if(applied==0)status="Serum 2-bestand herkend; metadata/bron bewaard, geen basisparameter gemapt.";
   } else if (ext == ".syx") {
    format="Access Virus C SysEx";
    bool found=false;
@@ -190,8 +226,21 @@ public:
    if(!found)notes.add("Geen geldige Virus C single-program SysEx-dump gevonden. De bytes blijven bewaard.");
    else notes.add("256 Virus C single parameters zijn bewaard. Cutoff, amp attack/release, patchvolume en unison-detune zijn naar de eigen synth vertaald; envelope-tijdschaling en filtercurve zijn benaderingen.");
   } else if (ext == ".mid" || ext == ".midi") { format="MIDI-bestand"; notes.add("MIDI-bestand byte voor byte bewaard; embedded SysEx events worden nog niet uitgepakt."); }
-  else if (ext == ".spf" || ext == ".sbf" || ext == ".spf2") { format="Spire"; notes.add("Spire-bestand herkend en byte voor byte bewaard; versiegebonden decoder ontbreekt nog."); }
-  else if (ext == ".nxs" || ext == ".nxp" || ext == ".nksf") { format="Nexus / NKS"; notes.add("Presetbestand bewaard. Gelicentieerde expansiesamples en de Nexus-engine zitten niet automatisch in dit bestand."); }
+  else if (ext == ".spf" || ext == ".sbf" || ext == ".spf2" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf") {
+   const bool isSpire=ext==".spf"||ext==".sbf"||ext==".spf2";format=isSpire?"Reveal Sound Spire":"reFX Nexus / NKS";
+   juce::String ascii;for(size_t i=0;i<n;++i){auto ch=p[i];if((ch>=32&&ch<=126)||ch=='\n'||ch=='\r'||ch=='\t')ascii+=(juce::juce_wchar)ch;else ascii+='\n';}
+   for(auto line:juce::StringArray::fromLines(ascii)){line=line.trim();int eq=line.indexOfChar('=');if(eq<1||eq>128)continue;auto k0=line.substring(0,eq).trim(),v0=line.substring(eq+1).trim();if(v0.isEmpty()||v0.length()>128)continue;fields.set((isSpire?"spire.":"nexus.")+k0,v0);++parsed;auto k=key(k0);float v=v0.getFloatValue();
+    if(k.contains("cutoff")||k.contains("filterfreq")){setActual("C",v>=0&&v<=1?100+v*17900:juce::jlimit(100.0f,18000.0f,v));++applied;}
+    else if(k.contains("attack")){setActual("A",v>=0&&v<=1?0.001f+v*v*1.999f:juce::jlimit(0.001f,2.0f,v));++applied;}
+    else if(k.contains("decay")){setActual("DEC",v>=0&&v<=1?0.01f+v*3.99f:juce::jlimit(0.01f,4.0f,v));++applied;}
+    else if(k.contains("sustain")){setActual("SUS",juce::jlimit(0.0f,1.0f,v));++applied;}
+    else if(k.contains("release")){setActual("R",v>=0&&v<=1?0.03f+v*v*4.97f:juce::jlimit(0.03f,5.0f,v));++applied;}
+    else if(k.contains("detune")){setActual("D",v>=0&&v<=1?v*30:juce::jlimit(0.0f,30.0f,v));++applied;}
+    else if(k.contains("volume")||k=="mastervol"){setActual("V",juce::jlimit(0.05f,1.0f,v));++applied;}
+   }
+   status=parsed?(isSpire?"Spire-bestand gescand; leesbare parametertekst gevonden":"Nexus/NKS-bestand gescand; leesbare parametertekst gevonden"):(isSpire?"Spire-container herkend; geen tekstuele parameterrecords gevonden":"Nexus/NKS-container herkend; geen tekstuele parameterrecords gevonden");
+   notes.add(isSpire?"Spire is een leveranciersformaat; herkenbare tekstvelden zijn benaderend vertaald. Binaire oscillator-, wavetable-, FX- en modulatieblokken zijn nog niet gevalideerd.":"Nexus kan verwijzen naar gelicentieerde expansiesamples; de proprietary presetstructuur en samplebank worden niet als volledige Nexus-engine gereproduceerd.");
+  }
   else notes.add("Onbekend presetformaat; originele bytes zijn bewaard.");
   importedPreset = juce::ValueTree("ImportedPreset");
   importedPreset.setProperty("sourceFormat",format,nullptr); importedPreset.setProperty("sourceFileName",file.getFileName(),nullptr); importedPreset.setProperty("sourcePresetName",presetName,nullptr);
