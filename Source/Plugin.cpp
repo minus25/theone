@@ -191,7 +191,10 @@ public:
   }
   juce::Reverb::Parameters rp;rp.roomSize=0.65f;rp.damping=0.45f;rp.wetLevel=state.getRawParameterValue("REV")->load()*0.45f;rp.dryLevel=1.0f;rp.width=1.0f;rp.freezeMode=0.0f;reverb.setParameters(rp);
   if(b.getNumChannels()>=2&&rp.wetLevel>0.0001f)reverb.processStereo(b.getWritePointer(0),b.getWritePointer(1),b.getNumSamples());
+  float peak=0.0f;for(int ch=0;ch<b.getNumChannels();++ch)for(int i=0;i<b.getNumSamples();++i)peak=juce::jmax(peak,std::abs(b.getSample(ch,i)));
+  outputLevel.store(juce::jmax(outputLevel.load()*0.78f,peak*0.22f));
  }
+ float getOutputLevel() const { return outputLevel.load(); }
  juce::AudioProcessorEditor* createEditor()override;
  bool hasEditor()const override{return true;}
  double getTailLengthSeconds()const override{return 5;}
@@ -478,27 +481,50 @@ public:
  void getStateInformation(juce::MemoryBlock& d)override{auto tree=state.copyState();tree.addChild(importedPreset.createCopy(),-1,nullptr);if(auto x=tree.createXml())copyXmlToBinary(*x,d);}
  void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n)){auto tree=juce::ValueTree::fromXml(*x);auto imported=tree.getChildWithName("ImportedPreset");if(imported.isValid())importedPreset=imported.createCopy();tree.removeChild(imported,nullptr);state.replaceState(tree);}}
  juce::ValueTree importedPreset{"ImportedPreset"}; juce::String importMessage{"Nog geen preset geïmporteerd."};
+ std::atomic<float> outputLevel{0.0f};
  juce::Synthesiser synth; juce::Reverb reverb; juce::AudioBuffer<float> delayBuffer; int delayWritePosition=0;
  juce::Array<int> heldNotes;juce::Array<float> heldVelocities;int arpCurrentNote=-1,arpSamplesRemaining=0,arpIndex=0;
 };
-class UniversalEditor final:public juce::AudioProcessorEditor{
+class UniversalEditor final:public juce::AudioProcessorEditor, private juce::Timer{
 public:
  explicit UniversalEditor(UniversalProcessor& p):AudioProcessorEditor(p),proc(p){
-  setSize(700,500); title.setText("UNIVERSAL SYNTH",juce::dontSendNotification);addAndMakeVisible(title);
-  const char* ids[]={"V","C","D","A","DEC","SUS","R"}; const char* names[]={"Volume","Filter","Detune","Attack","Decay","Sustain","Release"};
-  for(int i=0;i<7;++i){sliders[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);sliders[i].setTextBoxStyle(juce::Slider::TextBoxBelow,false,70,20);addAndMakeVisible(sliders[i]);labels[i].setText(names[i],juce::dontSendNotification);labels[i].setJustificationType(juce::Justification::centred);addAndMakeVisible(labels[i]);attach[i]=std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.state,ids[i],sliders[i]);}
-  const char* styles[]={"EMOTIONAL","AGGRESSIVE","FULL"};for(int i=0;i<3;++i){buttons[i].setButtonText(styles[i]);addAndMakeVisible(buttons[i]);buttons[i].onClick=[this,i]{style(i);};}
-  generate.setButtonText("GENERATE");addAndMakeVisible(generate);generate.onClick=[this]{auto r=juce::Random();set("V",r.nextFloat()*0.5f+0.4f);set("C",r.nextFloat()*14000+1500);set("D",r.nextFloat()*24);set("A",r.nextFloat()*0.25f);set("DEC",r.nextFloat()*2.5f+0.1f);set("SUS",r.nextFloat()*0.6f+0.35f);set("R",r.nextFloat()*2+0.2f);style(r.nextInt(3));};
-  import.setButtonText("IMPORT PRESET");addAndMakeVisible(import);import.onClick=[this]{choosePreset();};
-  status.setText(proc.getImportMessage(),juce::dontSendNotification);status.setJustificationType(juce::Justification::topLeft);status.setColour(juce::Label::textColourId,juce::Colour(0xffc7d0da));addAndMakeVisible(status);
+  setSize(760,540);
+  title.setText("THE ONE",juce::dontSendNotification);title.setColour(juce::Label::textColourId,accent);title.setFont(juce::Font(25.0f,juce::Font::bold));addAndMakeVisible(title);
+  subtitle.setText("ONE SYNTH. EVERY LEAD.",juce::dontSendNotification);subtitle.setColour(juce::Label::textColourId,juce::Colour(0xff899391));subtitle.setFont(juce::Font(10.0f,juce::Font::bold));addAndMakeVisible(subtitle);
+  const char* ids[]={"V","C","D","A","DEC","SUS","R"};const char* names[]={"LEVEL","FILTER","DETUNE","ATTACK","DECAY","SUSTAIN","RELEASE"};
+  for(int i=0;i<7;++i){
+   sliders[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);sliders[i].setTextBoxStyle(juce::Slider::TextBoxBelow,false,64,18);
+   sliders[i].setColour(juce::Slider::rotarySliderFillColourId,accent);sliders[i].setColour(juce::Slider::rotarySliderOutlineColourId,juce::Colour(0xff343a3d));sliders[i].setColour(juce::Slider::thumbColourId,juce::Colour(0xfff0f2ed));sliders[i].setColour(juce::Slider::textBoxTextColourId,juce::Colour(0xffe6e9e3));sliders[i].setColour(juce::Slider::textBoxBackgroundColourId,juce::Colour(0xff202629));sliders[i].setColour(juce::Slider::textBoxOutlineColourId,juce::Colour(0xff343a3d));
+   addAndMakeVisible(sliders[i]);labels[i].setText(names[i],juce::dontSendNotification);labels[i].setJustificationType(juce::Justification::centred);labels[i].setColour(juce::Label::textColourId,juce::Colour(0xffaeb6b4));labels[i].setFont(juce::Font(10.0f,juce::Font::bold));addAndMakeVisible(labels[i]);attach[i]=std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.state,ids[i],sliders[i]);
+  }
+  const char* styles[]={"EMOTIONAL","AGGRESSIVE","FULL"};for(int i=0;i<3;++i){buttons[i].setButtonText(styles[i]);buttons[i].setColour(juce::TextButton::buttonColourId,juce::Colour(0xff242b2d));buttons[i].setColour(juce::TextButton::textColourOffId,juce::Colour(0xffe6e9e3));addAndMakeVisible(buttons[i]);buttons[i].onClick=[this,i]{style(i);};}
+  generate.setButtonText("SURPRISE ME");generate.setColour(juce::TextButton::buttonColourId,accent);generate.setColour(juce::TextButton::textColourOffId,juce::Colour(0xff111719));addAndMakeVisible(generate);
+  generate.onClick=[this]{auto r=juce::Random();set("V",r.nextFloat()*0.5f+0.4f);set("C",r.nextFloat()*14000+1500);set("D",r.nextFloat()*24);set("A",r.nextFloat()*0.25f);set("DEC",r.nextFloat()*2.5f+0.1f);set("SUS",r.nextFloat()*0.6f+0.35f);set("R",r.nextFloat()*2+0.2f);style(r.nextInt(3));};
+  import.setButtonText("IMPORT PRESET");import.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff242b2d));import.setColour(juce::TextButton::textColourOffId,accent);addAndMakeVisible(import);import.onClick=[this]{choosePreset();};
+  status.setText(proc.getImportMessage(),juce::dontSendNotification);status.setColour(juce::Label::textColourId,juce::Colour(0xff929b98));status.setFont(juce::Font(10.0f));addAndMakeVisible(status);startTimerHz(30);
  }
- void set(const char* id,float v){auto* q=proc.state.getParameter(id);q->setValueNotifyingHost(q->convertTo0to1(v));}
- void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("DEC",1.6f);set("SUS",0.82f);set("R",3.8f);set("D",18);set("C",6500);set("PITCHDROP",12.0f);set("VIBRATE",0.32f);set("VIBRATE_RATE",5.2f);}else if(i==1){set("A",0.001f);set("DEC",0.08f);set("SUS",0.35f);set("R",0.22f);set("D",4);set("C",11000);set("PITCHDROP",1.5f);set("VIBRATE",0.0f);}else{set("A",0.015f);set("DEC",0.7f);set("SUS",0.72f);set("R",1.1f);set("D",22);set("C",14500);set("PITCHDROP",0.0f);set("VIBRATE",0.0f);}}
- void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff11151d));g.setColour(juce::Colour(0xff8ce6d0));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,2);}
- void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<7;++i){int x=12+i*96;labels[i].setBounds(x,75,90,24);sliders[i].setBounds(x,100,90,130);}for(int i=0;i<3;++i)buttons[i].setBounds(20+i*150,260,140,38);generate.setBounds(480,260,180,38);import.setBounds(20,315,180,38);status.setBounds(20,365,640,105);}
+ void set(const char* id,float v){if(auto* q=proc.state.getParameter(id))q->setValueNotifyingHost(q->convertTo0to1(v));}
+ void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("DEC",1.6f);set("SUS",0.82f);set("R",3.8f);set("D",18);set("C",6500);set("PITCHDROP",12);set("VIBRATE",0.32f);set("MIX1",0.34f);set("MIX2",0.30f);set("MIX3",0.22f);set("MIX4",0.14f);}else if(i==1){set("A",0.001f);set("DEC",0.08f);set("SUS",0.35f);set("R",0.22f);set("D",4);set("C",11000);set("PITCHDROP",1.5f);set("VIBRATE",0);set("MIX1",0.50f);set("MIX2",0.25f);set("MIX3",0.15f);set("MIX4",0.10f);}else{set("A",0.015f);set("DEC",0.7f);set("SUS",0.72f);set("R",1.1f);set("D",22);set("C",14500);set("PITCHDROP",0);set("VIBRATE",0);set("MIX1",0.40f);set("MIX2",0.30f);set("MIX3",0.20f);set("MIX4",0.10f);}}
+ void paint(juce::Graphics& g)override{
+  g.fillAll(juce::Colour(0xff111719));g.setColour(juce::Colour(0xff1d2527));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(8),12);g.setColour(juce::Colour(0xff343d3f));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,1);
+  g.setColour(accent);g.fillRect(20,65,720,2);drawCloudDJ(g);
+  g.setColour(juce::Colour(0xff151c1e));g.fillRoundedRectangle(18,286,724,170,8);g.setColour(juce::Colour(0xff343d3f));g.drawRoundedRectangle(18,286,724,170,8,1);
+  g.setColour(accent);g.setFont(juce::Font(9.0f,juce::Font::bold));g.drawText("303 CONTROL DECK",30,294,180,16,juce::Justification::left);g.setColour(juce::Colour(0xff697473));g.drawText("SOUND IN MOTION",565,294,160,16,juce::Justification::right);
+ }
+ void drawCloudDJ(juce::Graphics& g){
+  const float level=juce::jlimit(0.0f,1.0f,proc.getOutputLevel()*3.2f);const float cutoff=proc.state.getRawParameterValue("C")->load()/18000.0f;const float drive=juce::jlimit(0.0f,1.0f,level*0.82f+cutoff*0.28f);const float bob=std::sin(float(frame)*0.10f)*2.0f;const float cx=380,cy=166+bob;
+  juce::Path cloud;cloud.startNewSubPath(cx-115,cy+35);cloud.cubicTo(cx-145,cy+30,cx-138,cy-5,cx-108,cy-7);cloud.cubicTo(cx-105,cy-47,cx-55,cy-56,cx-30,cy-28);cloud.cubicTo(cx-10,cy-73,cx+53,cy-67,cx+65,cy-28);cloud.cubicTo(cx+111,cy-38,cx+135,cy+4,cx+105,cy+25);cloud.cubicTo(cx+125,cy+55,cx+83,cy+63,cx+53,cy+51);cloud.lineTo(cx-83,cy+51);cloud.closeSubPath();
+  g.setColour(juce::Colour(0xff2a3436));g.fillPath(cloud);g.setColour(accent);g.strokePath(cloud,juce::PathStrokeType(2));
+  const float shoulder=cy+9,angle=0.22f+drive*1.12f;auto arm=[&](float sx,float dir){float ex=sx+dir*std::sin(angle)*48,ey=shoulder-std::cos(angle)*48;g.setColour(juce::Colour(0xffe8e9df));g.drawLine(sx,shoulder,ex,ey,7);g.drawLine(ex,ey,ex+dir*5,ey-12,5);g.fillEllipse(ex-5,ey-18,10,10);};arm(cx-25,-1);arm(cx+25,1);
+  g.setColour(juce::Colour(0xffe8e9df));g.fillRoundedRectangle(cx-29,cy-1,58,47,15);g.setColour(juce::Colour(0xffc7cfca));g.fillEllipse(cx-20,cy-49,40,43);g.setColour(juce::Colour(0xff111719));g.fillEllipse(cx-21,cy-51,42,19);g.drawLine(cx-10,cy-29,cx-4,cy-28,2);g.drawLine(cx+4,cy-28,cx+10,cy-29,2);g.setColour(accent);g.drawArc(cx-25,cy-43,50,45,juce::MathConstants<float>::pi*1.08f,juce::MathConstants<float>::pi*1.92f,true,3);
+  g.setColour(accent);g.setFont(juce::Font(10.0f,juce::Font::bold));g.drawText("THE SOUND GOD",cx-90,cy+63,180,16,juce::Justification::centred);g.setColour(juce::Colour(0xff7c8987));g.setFont(juce::Font(9.0f));g.drawText("HANDS UP = MORE ENERGY",cx-110,cy+79,220,14,juce::Justification::centred);
+  g.setColour(juce::Colour(0xff465153));g.fillRoundedRectangle(640,cy-24,76,5,2);g.setColour(accent);g.fillRoundedRectangle(640,cy-24,76*drive,5,2);
+ }
+ void resized()override{title.setBounds(24,16,220,36);subtitle.setBounds(245,25,240,20);for(int i=0;i<7;++i){int x=25+i*102;labels[i].setBounds(x,315,88,18);sliders[i].setBounds(x,333,88,112);}for(int i=0;i<3;++i)buttons[i].setBounds(28+i*142,472,130,34);generate.setBounds(475,472,125,34);import.setBounds(610,472,125,34);status.setBounds(24,510,712,20);}
 private:
- void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Kies een synthpreset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.swzip;*.nksf;*.nxs;*.nxp;*.nxe;*.nxp_config");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
- UniversalProcessor& proc;juce::Label title,status;juce::Slider sliders[7];juce::Label labels[7];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[7];juce::TextButton buttons[3],generate,import;std::unique_ptr<juce::FileChooser> chooser;
+ void timerCallback()override{++frame;repaint(0,65,getWidth(),215);}
+ void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Choose a synth preset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.swzip;*.nksf;*.nxs;*.nxp;*.nxe;*.nxp_config");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
+ static constexpr juce::uint32 accentARGB=0xffd5ff3f;const juce::Colour accent{accentARGB};UniversalProcessor& proc;juce::Label title,subtitle,status;juce::Slider sliders[7];juce::Label labels[7];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[7];juce::TextButton buttons[3],generate,import;std::unique_ptr<juce::FileChooser> chooser;int frame=0;
 };
 juce::AudioProcessorEditor* UniversalProcessor::createEditor(){return new UniversalEditor(*this);}
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new UniversalProcessor();}
