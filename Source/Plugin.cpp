@@ -284,7 +284,7 @@ public:
     const size_t jsonOffset=17;
     if(jsonLen>0&&jsonLen<=1024*1024&&jsonLen<=n-jsonOffset&&n-jsonOffset-(size_t)jsonLen>=8){
      auto meta=juce::JSON::parse(juce::String::fromUTF8((const char*)p+jsonOffset,(int)jsonLen));
-     if(auto*o=meta.getDynamicObject()){auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(applyToEngine&&nm.isNotEmpty())presetName=nm;}
+     if(auto*o=meta.getDynamicObject()){auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(nm.isNotEmpty())presetName=nm;}
      const size_t headerOffset=jsonOffset+(size_t)jsonLen;
      const juce::uint32 compressedLen=juce::uint32(p[headerOffset])|(juce::uint32(p[headerOffset+1])<<8)|(juce::uint32(p[headerOffset+2])<<16)|(juce::uint32(p[headerOffset+3])<<24);
      const juce::uint32 version=juce::uint32(p[headerOffset+4])|(juce::uint32(p[headerOffset+5])<<8)|(juce::uint32(p[headerOffset+6])<<16)|(juce::uint32(p[headerOffset+7])<<24);
@@ -393,7 +393,7 @@ public:
      walkXml(*xml);return parsed>0;
     }
     auto pars=ro->getProperty("parameters");auto* po=pars.getDynamicObject();if(!po)po=ro;
-    auto nm=ro->getProperty("name").toString();if(nm.isEmpty())nm=ro->getProperty("presetName").toString();if(nm.isNotEmpty())presetName=nm;
+    auto nm=ro->getProperty("name").toString();if(nm.isEmpty())nm=ro->getProperty("presetName").toString();if(applyToEngine&&nm.isNotEmpty())presetName=nm;
     auto author=ro->getProperty("author").toString();if(author.isNotEmpty())fields.set(prefix+"author",author);
     for(auto& pr:po->getProperties())applyOne(pr.name.toString(),pr.value);
     return true;
