@@ -40,6 +40,9 @@ public:
   const auto vol=state.getRawParameterValue("V")->load();
   const auto mode=state.getRawParameterValue("M")->load();
   const float mixes[4]={state.getRawParameterValue("MIX1")->load(),state.getRawParameterValue("MIX2")->load(),state.getRawParameterValue("MIX3")->load(),state.getRawParameterValue("MIX4")->load()};
+  const float tunes[4]={state.getRawParameterValue("TUNE1")->load(),state.getRawParameterValue("TUNE2")->load(),state.getRawParameterValue("TUNE3")->load(),state.getRawParameterValue("TUNE4")->load()};
+  const float pans[4]={state.getRawParameterValue("PAN1")->load(),state.getRawParameterValue("PAN2")->load(),state.getRawParameterValue("PAN3")->load(),state.getRawParameterValue("PAN4")->load()};
+  const float resonance=state.getRawParameterValue("RES")->load();
   float mixSum=0.0f;for(float v:mixes)mixSum+=v;if(mixSum<0.0001f)mixSum=1.0f;
   float lp=0.0f;
   for(int i=0;i<count;++i){
@@ -49,7 +52,7 @@ public:
    float x=0.0f;
    for(int o=0;o<4;++o){
     const double spread=(double(o)-1.5)*double(det)*0.00045;
-    const double fo=f*(1.0+spread);
+    const double fo=f*std::pow(2.0,double(tunes[o])/12.0)*(1.0+spread);
     float v=saw(phase[o]);
     if(mode<0.5f)v=std::sin(float(juce::MathConstants<double>::twoPi*phase[o]));
     else if(mode<1.5f)v=0.78f*v+0.22f*std::sin(float(juce::MathConstants<double>::twoPi*phase[o]));
@@ -58,8 +61,11 @@ public:
    }
    if(mode>1.5f){const float sub=0.12f*std::sin(float(juce::MathConstants<double>::twoPi*phase[0]*0.5));x=0.92f*x+sub;}
    const float a=1.0f-std::exp(-2.0f*juce::MathConstants<float>::pi*cut/sr);
-   lp+=a*(x-lp); const float y=lp*e*level*vol*0.22f;
-   for(int ch=0;ch<b.getNumChannels();++ch)b.addSample(ch,start+i,y);
+   lp+=a*(x-lp);
+   const float resonant=lp+(x-lp)*resonance*0.22f;
+   const float y=resonant*e*level*vol*0.22f;
+   if(b.getNumChannels()==1)b.addSample(0,start+i,y);
+   else {float left=0.0f,right=0.0f;for(int o=0;o<4;++o){const float sample=y*mixes[o]/mixSum;const float angle=(pans[o]+1.0f)*juce::MathConstants<float>::pi*0.25f;left+=sample*std::cos(angle);right+=sample*std::sin(angle);}b.addSample(0,start+i,left);b.addSample(1,start+i,right);}
   }
  }
 private:
@@ -90,16 +96,39 @@ public:
   p.add(std::make_unique<F>("MIX3","Oscillator 3 Mix",0.0f,1.0f,0.20f));
   p.add(std::make_unique<F>("MIX4","Oscillator 4 Mix",0.0f,1.0f,0.10f));
   p.add(std::make_unique<F>("REV","Reverb",0.0f,1.0f,0.12f));
+  p.add(std::make_unique<F>("DEL","Delay",0.0f,1.0f,0.0f));
+  p.add(std::make_unique<F>("DELTIME","Delay Time",0.05f,1.5f,0.35f));
+  p.add(std::make_unique<F>("RES","Filter Resonance",0.0f,1.0f,0.0f));
+  for(int i=1;i<=4;++i){
+   const auto suffix=juce::String(i);
+   p.add(std::make_unique<F>("TUNE"+suffix,"Oscillator Tune "+suffix,-48.0f,48.0f,0.0f));
+   p.add(std::make_unique<F>("PAN"+suffix,"Oscillator Pan "+suffix,-1.0f,1.0f,0.0f));
+  }
   return p;
  }
  const juce::String getName()const override{return "Universal Synth";}
  bool acceptsMidi() const override { return true; }
  bool producesMidi() const override { return false; }
- void prepareToPlay(double sr,int)override{synth.setCurrentPlaybackSampleRate(sr);reverb.reset();reverb.setSampleRate(sr);}
+ void prepareToPlay(double sr,int)override{synth.setCurrentPlaybackSampleRate(sr);reverb.reset();reverb.setSampleRate(sr);delayBuffer.setSize(2,juce::jmax(2,(int)(sr*2.0)));delayBuffer.clear();delayWritePosition=0;}
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==juce::AudioChannelSet::mono()||l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
  void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& m)override{
   juce::ScopedNoDenormals n;b.clear();synth.renderNextBlock(b,m,0,b.getNumSamples());
+  const float delayWet=state.getRawParameterValue("DEL")->load();
+  const int delayLength=delayBuffer.getNumSamples();
+  if(delayLength>1&&delayWet>0.0001f){
+   const int delaySamples=juce::jlimit(1,delayLength-1,(int)(state.getRawParameterValue("DELTIME")->load()*getSampleRate()));
+   for(int i=0;i<b.getNumSamples();++i){
+    const int read=(delayWritePosition-delaySamples+delayLength)%delayLength;
+    const float inL=b.getSample(0,i),inR=b.getNumChannels()>1?b.getSample(1,i):inL;
+    const float dL=delayBuffer.getSample(0,read),dR=delayBuffer.getSample(1,read);
+    delayBuffer.setSample(0,delayWritePosition,inL+dR*0.28f);
+    delayBuffer.setSample(1,delayWritePosition,inR+dL*0.28f);
+    b.setSample(0,i,inL+dL*delayWet*0.65f);
+    if(b.getNumChannels()>1)b.setSample(1,i,inR+dR*delayWet*0.65f);
+    delayWritePosition=(delayWritePosition+1)%delayLength;
+   }
+  }
   juce::Reverb::Parameters rp;rp.roomSize=0.65f;rp.damping=0.45f;rp.wetLevel=state.getRawParameterValue("REV")->load()*0.45f;rp.dryLevel=1.0f;rp.width=1.0f;rp.freezeMode=0.0f;reverb.setParameters(rp);
   if(b.getNumChannels()>=2&&rp.wetLevel>0.0001f)reverb.processStereo(b.getWritePointer(0),b.getWritePointer(1),b.getNumSamples());
  }
@@ -265,6 +294,18 @@ public:
      else if(k=="mixosc3"){setActual("MIX3",juce::jlimit(0.0f,1.0f,v));++applied;}
      else if(k=="mixosc4"){setActual("MIX4",juce::jlimit(0.0f,1.0f,v));++applied;}
      else if(k=="revwet"){setActual("REV",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="delwet"){setActual("DEL",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="deltimel"){setActual("DELTIME",juce::jlimit(0.05f,1.5f,0.05f+v*1.45f));++applied;}
+     else if(k=="flt1res"){setActual("RES",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="osc1oct"||k=="osc1note"||k=="osc1fine"||k=="osc2oct"||k=="osc2note"||k=="osc2fine"||k=="osc3oct"||k=="osc3note"||k=="osc3fine"||k=="osc4oct"||k=="osc4note"||k=="osc4fine"){
+      const int osc=k.startsWith("osc1")?1:k.startsWith("osc2")?2:k.startsWith("osc3")?3:4;
+      const float scale=k.endsWith("oct")?48.0f:k.endsWith("note")?12.0f:2.0f;
+      const float shift=(v-0.5f)*scale;const auto id="TUNE"+juce::String(osc);
+      auto* q=state.getParameter(id);if(q){const float current=q->convertFrom0to1(q->getValue());setActual(id,current+shift);}++applied;
+     }
+     else if(k=="osc1pan"||k=="osc2pan"||k=="osc3pan"||k=="osc4pan"){
+      const int osc=k[3]-'0';setActual("PAN"+juce::String(osc),juce::jlimit(-1.0f,1.0f,(v-0.5f)*2.0f));++applied;
+     }
     };
     auto root=juce::JSON::parse(txt);auto* ro=root.getDynamicObject();
     if(!ro){
@@ -335,7 +376,7 @@ public:
  void getStateInformation(juce::MemoryBlock& d)override{auto tree=state.copyState();tree.addChild(importedPreset.createCopy(),-1,nullptr);if(auto x=tree.createXml())copyXmlToBinary(*x,d);}
  void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n)){auto tree=juce::ValueTree::fromXml(*x);auto imported=tree.getChildWithName("ImportedPreset");if(imported.isValid())importedPreset=imported.createCopy();tree.removeChild(imported,nullptr);state.replaceState(tree);}}
  juce::ValueTree importedPreset{"ImportedPreset"}; juce::String importMessage{"Nog geen preset geïmporteerd."};
- juce::Synthesiser synth; juce::Reverb reverb;
+ juce::Synthesiser synth; juce::Reverb reverb; juce::AudioBuffer<float> delayBuffer; int delayWritePosition=0;
 };
 class UniversalEditor final:public juce::AudioProcessorEditor{
 public:
