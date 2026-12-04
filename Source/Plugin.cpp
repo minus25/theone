@@ -78,6 +78,7 @@ public:
   juce::MemoryBlock bytes; if (!file.loadFileAsData(bytes)) { importMessage = "Bestand kon niet worden gelezen."; return; }
   const auto ext = file.getFileExtension().toLowerCase();
   juce::String format = "Onbekend formaat", status = "bronbestand bewaard";
+  juce::String presetName = file.getFileNameWithoutExtension();
   juce::StringArray notes; juce::StringPairArray fields; int parsed = 0, applied = 0;
   const auto* p = static_cast<const juce::uint8*>(bytes.getData()); const auto n = bytes.getSize();
   auto setActual = [this](const juce::String& id, float v) { if (auto* q = state.getParameter(id)) q->setValueNotifyingHost(q->convertTo0to1(v)); };
@@ -179,7 +180,7 @@ public:
   else if (ext == ".nxs" || ext == ".nxp" || ext == ".nksf") { format="Nexus / NKS"; notes.add("Presetbestand bewaard. Gelicentieerde expansiesamples en de Nexus-engine zitten niet automatisch in dit bestand."); }
   else notes.add("Onbekend presetformaat; originele bytes zijn bewaard.");
   importedPreset = juce::ValueTree("ImportedPreset");
-  importedPreset.setProperty("sourceFormat",format,nullptr); importedPreset.setProperty("sourceFileName",file.getFileName(),nullptr);
+  importedPreset.setProperty("sourceFormat",format,nullptr); importedPreset.setProperty("sourceFileName",file.getFileName(),nullptr); importedPreset.setProperty("sourcePresetName",presetName,nullptr);
   importedPreset.setProperty("importStatus",status,nullptr); importedPreset.setProperty("originalBytesBase64",bytes.toBase64Encoding(),nullptr);
   juce::ValueTree parsedTree("ParsedParameters");
   for(int i=0;i<fields.size();++i){juce::ValueTree v("Parameter");v.setProperty("name",fields.getAllKeys()[i],nullptr);v.setProperty("value",fields.getAllValues()[i],nullptr);parsedTree.addChild(v,-1,nullptr);}
