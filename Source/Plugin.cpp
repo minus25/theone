@@ -243,7 +243,7 @@ public:
    if(!found)notes.add("Geen geldige Virus C single-program SysEx-dump gevonden. De bytes blijven bewaard.");
    else notes.add("256 Virus C single parameters zijn bewaard. Cutoff, amp attack/release, patchvolume en unison-detune zijn naar de eigen synth vertaald; envelope-tijdschaling en filtercurve zijn benaderingen.");
   } else if (ext == ".mid" || ext == ".midi") { format="MIDI-bestand"; notes.add("MIDI-bestand byte voor byte bewaard; embedded SysEx events worden nog niet uitgepakt."); }
-  else if (ext == ".spf" || ext == ".spf2" || ext == ".sbf" || ext == ".swzip" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf" || ext == ".nxe") {
+  else if (ext == ".spf" || ext == ".spf2" || ext == ".sbf" || ext == ".swzip" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf" || ext == ".nxe" || ext == ".nxp_config") {
    const bool isSpire=ext==".spf"||ext==".spf2"||ext==".sbf"||ext==".swzip";
    format=isSpire?"Reveal Sound Spire":"reFX Nexus / NKS";
    auto applyJson=[&](const void* data,size_t len,const juce::String& prefix)->bool{
@@ -292,7 +292,7 @@ public:
      for(int z=0;z<entries;++z)if(auto*entry=archive.getEntry(z)){
       const auto name=entry->filename;fields.set((isSpire?"spire.archive.":"nexus.archive.")+juce::String(z),name);
       const auto lower=name.toLowerCase();
-      const bool presetFile=lower.endsWith(".spf2")||lower.endsWith(".spf")||lower.endsWith(".nxp")||lower.endsWith(".nxs")||lower.endsWith(".json")||lower.endsWith(".xml")||lower.endsWith(".nxp_config");
+      const bool presetFile=lower.endsWith(".spf2")||lower.endsWith(".spf")||lower.endsWith(".nxp")||lower.endsWith(".nxs")||lower.endsWith(".nxp_config")||lower.endsWith(".json")||lower.endsWith(".xml")||lower.endsWith(".nxp_config");
       if(!presetFile)continue;
       std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(entry));
       if(!stream)continue;juce::MemoryBlock item;stream->readIntoMemoryBlock(item,8*1024*1024);
@@ -301,7 +301,7 @@ public:
      status=juce::String(isSpire?"Spire-bank uitgepakt; ":"Nexus-expansion uitgepakt; ")+juce::String(entries)+" bestanden, "+juce::String(presetEntries)+" presetbestanden als JSON verwerkt";
      if(!decoded)notes.add("Archief is geopend en geïnventariseerd, maar bevatte geen herkenbare JSON-presets. Binaire interne presetrecords zijn nog niet gedecodeerd.");
     }else notes.add("Dit bank-/expansionbestand heeft geen herkenbare ZIP-container.");
-   }else if(ext==".spf"||ext==".spf2"||ext==".nxp"||ext==".nxs"||ext==".nksf"){
+   }else if(ext==".spf"||ext==".spf2"||ext==".nxp"||ext==".nxs"||ext==".nksf"||ext==".nxp_config"){
     decoded=applyJson(bytes.getData(),bytes.getSize(),isSpire?"spire.":"nexus.");
     if(!decoded){
      auto txt=juce::String::fromUTF8((const char*)p,(int)n);
