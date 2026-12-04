@@ -59,6 +59,8 @@ public:
   return p;
  }
  const juce::String getName()const override{return "Universal Synth";}
+ bool acceptsMidi() const override { return true; }
+ bool producesMidi() const override { return false; }
  void prepareToPlay(double sr,int)override{synth.setCurrentPlaybackSampleRate(sr);}
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==juce::AudioChannelSet::mono()||l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
@@ -71,7 +73,6 @@ public:
  void changeProgramName(int,const juce::String&)override{}
  void getStateInformation(juce::MemoryBlock& d)override{auto x=state.copyState().createXml();copyXmlToBinary(*x,d);}
  void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n))state.replaceState(juce::ValueTree::fromXml(*x));}
- juce::AudioProcessorValueTreeState stateDummy{*this,nullptr,"DUMMY",{}};
  juce::Synthesiser synth;
 };
 class UniversalEditor final:public juce::AudioProcessorEditor{
@@ -84,7 +85,7 @@ public:
   generate.setButtonText("GENERATE");addAndMakeVisible(generate);generate.onClick=[this]{auto r=juce::Random();set("V",r.nextFloat()*0.5f+0.4f);set("C",r.nextFloat()*14000+1500);set("D",r.nextFloat()*24);set("A",r.nextFloat()*0.25f);set("R",r.nextFloat()*2+0.2f);style(r.nextInt(3));};
  }
  void set(const char* id,float v){auto* q=proc.state.getParameter(id);q->setValueNotifyingHost(q->convertTo0to1(v));}
- void style(int i){set("M",float(i));if(i==0){set("A",0.18f);set("R",3.8f);set("D",18);set("C",6500);}else if(i==1){set("A",0.001f);set("R",0.22f);set("D",4);set("C",11000);}else{set("A",0.015f);set("R",1.1f);set("D",22);set("C",14500);}}
+ void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("R",3.8f);set("D",18);set("C",6500);}else if(i==1){set("A",0.001f);set("R",0.22f);set("D",4);set("C",11000);}else{set("A",0.015f);set("R",1.1f);set("D",22);set("C",14500);}}
  void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff11151d));g.setColour(juce::Colour(0xff8ce6d0));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,2);}
  void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<5;++i){int x=22+i*130;labels[i].setBounds(x,75,120,24);sliders[i].setBounds(x,100,120,130);}for(int i=0;i<3;++i)buttons[i].setBounds(30+i*215,270,195,42);generate.setBounds(180,330,320,42);}
 private:
