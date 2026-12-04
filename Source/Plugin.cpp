@@ -141,7 +141,7 @@ public:
       const char* names[]={"ampEnvAAttack","ampEnvADecay","ampEnvARelease","ampEnvASustain","filterACutoff","mainVolume","oscA1Detune"};
       const float vals[]={attack,decay,release,sustain,cutoff,volume,detune};
       for(int i=0;i<7;++i)if(std::isfinite(vals[i]))fields.set(juce::String("sylenth1.")+names[i],juce::String(vals[i],8));
-      for(size_t off=0;off<990;off+=4){float v=getF(base+off);if(std::isfinite(v))fields.set("sylenth1.raw."+juce::String((int)off),juce::String(v,8));}
+      for(size_t off=0;off<988;off+=4){float v=getF(base+off);if(std::isfinite(v))fields.set("sylenth1.raw."+juce::String((int)off),juce::String(v,8));}
       if(std::isfinite(volume)){setActual("V",juce::jlimit(0.05f,1.0f,volume/10.0f));++applied;}
       if(std::isfinite(attack)){setActual("A",juce::jlimit(0.001f,2.0f,attack/5.0f));++applied;}
       if(std::isfinite(decay)){setActual("DEC",juce::jlimit(0.01f,4.0f,decay/2.5f));++applied;}
