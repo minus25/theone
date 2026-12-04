@@ -249,14 +249,9 @@ public:
    auto applyJson=[&](const void* data,size_t len,const juce::String& prefix)->bool{
     if(len==0||len>8*1024*1024)return false;
     auto txt=juce::String::fromUTF8((const char*)data,(int)len);
-    auto root=juce::JSON::parse(txt);auto* ro=root.getDynamicObject();if(!ro)return false;
-    auto pars=ro->getProperty("parameters");auto* po=pars.getDynamicObject();if(!po)po=ro;
-    auto nm=ro->getProperty("name").toString();if(nm.isEmpty())nm=ro->getProperty("presetName").toString();if(nm.isNotEmpty())presetName=nm;
-    auto author=ro->getProperty("author").toString();if(author.isNotEmpty())fields.set(prefix+"author",author);
-    for(auto& pr:po->getProperties()){
-     const auto k0=pr.name.toString();const auto k=key(k0);const auto val=pr.value;
-     if(!val.isDouble()&&!val.isInt()&&!val.isInt64())continue;
-     const float v=(float)presetdecode::num(val);if(!std::isfinite(v))continue;
+    auto applyOne=[&](const juce::String& k0,const juce::var& val){
+     const auto k=key(k0);if(!val.isDouble()&&!val.isInt()&&!val.isInt64()&&!val.isString())return;
+     const float v=val.toString().getFloatValue();if(!std::isfinite(v))return;
      fields.set(prefix+k0,val.toString());++parsed;
      if(k=="env1att"||k=="ampattack"||k=="attack"){setActual("A",juce::jlimit(0.001f,2.0f,v));++applied;}
      else if(k=="env1dec"||k=="ampdecay"||k=="decay"){setActual("DEC",juce::jlimit(0.01f,4.0f,v));++applied;}
@@ -270,7 +265,24 @@ public:
      else if(k=="mixosc3"){setActual("MIX3",juce::jlimit(0.0f,1.0f,v));++applied;}
      else if(k=="mixosc4"){setActual("MIX4",juce::jlimit(0.0f,1.0f,v));++applied;}
      else if(k=="revwet"){setActual("REV",juce::jlimit(0.0f,1.0f,v));++applied;}
+    };
+    auto root=juce::JSON::parse(txt);auto* ro=root.getDynamicObject();
+    if(!ro){
+     auto xml=juce::XmlDocument::parse(txt);
+     if(!xml)return false;
+     std::function<void(const juce::XmlElement&)> walkXml;
+     walkXml=[&](const juce::XmlElement& el){
+      const auto paramName=el.getStringAttribute("name");const auto paramValue=el.getStringAttribute("value");
+      if(paramName.isNotEmpty()&&paramValue.isNotEmpty())applyOne(paramName,juce::var(paramValue));
+      for(int ai=0;ai<el.getNumAttributes();++ai)applyOne(el.getAttributeName(ai),juce::var(el.getAttributeValue(ai)));
+      for(auto* child=el.getFirstChildElement();child;child=child->getNextElement())walkXml(*child);
+     };
+     walkXml(*xml);return parsed>0;
     }
+    auto pars=ro->getProperty("parameters");auto* po=pars.getDynamicObject();if(!po)po=ro;
+    auto nm=ro->getProperty("name").toString();if(nm.isEmpty())nm=ro->getProperty("presetName").toString();if(nm.isNotEmpty())presetName=nm;
+    auto author=ro->getProperty("author").toString();if(author.isNotEmpty())fields.set(prefix+"author",author);
+    for(auto& pr:po->getProperties())applyOne(pr.name.toString(),pr.value);
     return true;
    };
    bool decoded=false;
@@ -280,7 +292,7 @@ public:
      for(int z=0;z<entries;++z)if(auto*entry=archive.getEntry(z)){
       const auto name=entry->filename;fields.set((isSpire?"spire.archive.":"nexus.archive.")+juce::String(z),name);
       const auto lower=name.toLowerCase();
-      const bool presetFile=lower.endsWith(".spf2")||lower.endsWith(".spf")||lower.endsWith(".nxp")||lower.endsWith(".nxs")||lower.endsWith(".json")||lower.endsWith(".xml");
+      const bool presetFile=lower.endsWith(".spf2")||lower.endsWith(".spf")||lower.endsWith(".nxp")||lower.endsWith(".nxs")||lower.endsWith(".json")||lower.endsWith(".xml")||lower.endsWith(".nxp_config");
       if(!presetFile)continue;
       std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(entry));
       if(!stream)continue;juce::MemoryBlock item;stream->readIntoMemoryBlock(item,8*1024*1024);
@@ -341,7 +353,7 @@ public:
  void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff11151d));g.setColour(juce::Colour(0xff8ce6d0));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,2);}
  void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<7;++i){int x=12+i*96;labels[i].setBounds(x,75,90,24);sliders[i].setBounds(x,100,90,130);}for(int i=0;i<3;++i)buttons[i].setBounds(20+i*150,260,140,38);generate.setBounds(480,260,180,38);import.setBounds(20,315,180,38);status.setBounds(20,365,640,105);}
 private:
- void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Kies een synthpreset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.swzip;*.nksf;*.nxs;*.nxp;*.nxe");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
+ void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Kies een synthpreset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.swzip;*.nksf;*.nxs;*.nxp;*.nxe;*.nxp_config");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
  UniversalProcessor& proc;juce::Label title,status;juce::Slider sliders[7];juce::Label labels[7];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[7];juce::TextButton buttons[3],generate,import;std::unique_ptr<juce::FileChooser> chooser;
 };
 juce::AudioProcessorEditor* UniversalProcessor::createEditor(){return new UniversalEditor(*this);}
