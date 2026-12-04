@@ -104,6 +104,14 @@ public:
    p.add(std::make_unique<F>("TUNE"+suffix,"Oscillator Tune "+suffix,-48.0f,48.0f,0.0f));
    p.add(std::make_unique<F>("PAN"+suffix,"Oscillator Pan "+suffix,-1.0f,1.0f,0.0f));
   }
+  p.add(std::make_unique<juce::AudioParameterBool>("ARPON","Arpeggiator",false));
+  p.add(std::make_unique<F>("ARPDIV","Arp Division",1.0f,64.0f,16.0f));
+  p.add(std::make_unique<F>("ARPLEN","Arp Length",1.0f,16.0f,16.0f));
+  for(int i=1;i<=16;++i){
+   const auto suffix=juce::String(i);
+   p.add(std::make_unique<F>("ARPSTEP"+suffix,"Arp Step "+suffix,-24.0f,24.0f,0.0f));
+   p.add(std::make_unique<F>("ARPV"+suffix,"Arp Velocity "+suffix,0.0f,1.0f,1.0f));
+  }
   return p;
  }
  const juce::String getName()const override{return "Universal Synth";}
@@ -113,7 +121,51 @@ public:
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==juce::AudioChannelSet::mono()||l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
  void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& m)override{
-  juce::ScopedNoDenormals n;b.clear();synth.renderNextBlock(b,m,0,b.getNumSamples());
+  juce::ScopedNoDenormals n;b.clear();
+  juce::MidiBuffer renderMidi;
+  const bool arpEnabled=state.getRawParameterValue("ARPON")->load()>0.5f;
+  if(!arpEnabled){
+   renderMidi.addEvents(m,0,b.getNumSamples(),0);
+   if(arpCurrentNote>=0)renderMidi.addEvent(juce::MidiMessage::noteOff(1,arpCurrentNote),0);
+   heldNotes.clear();heldVelocities.clear();arpCurrentNote=-1;arpSamplesRemaining=0;arpIndex=0;
+  }else{
+   for(const auto metadata:m){
+    const auto msg=metadata.getMessage();
+    if(msg.isNoteOn()){
+     const int note=msg.getNoteNumber();
+     if(!heldNotes.contains(note)){heldNotes.add(note);heldVelocities.add(msg.getFloatVelocity());}
+    }else if(msg.isNoteOff()){
+     for(int k=heldNotes.size()-1;k>=0;--k)if(heldNotes[k]==msg.getNoteNumber()){heldNotes.remove(k);heldVelocities.remove(k);}
+    }else renderMidi.addEvent(msg,metadata.samplePosition);
+   }
+   if(heldNotes.isEmpty()){
+    if(arpCurrentNote>=0)renderMidi.addEvent(juce::MidiMessage::noteOff(1,arpCurrentNote),0);
+    arpCurrentNote=-1;arpSamplesRemaining=0;
+   }else{
+    double bpm=120.0;
+    if(auto* ph=getPlayHead())if(auto position=ph->getPosition())if(auto hostBpm=position->getBpm())bpm=juce::jlimit(20.0,300.0,*hostBpm);
+    const int division=juce::jlimit(1,64,(int)std::round(state.getRawParameterValue("ARPDIV")->load()));
+    const int stepLength=juce::jmax(1,(int)(getSampleRate()*60.0/bpm*4.0/division));
+    const int patternLength=juce::jlimit(1,16,(int)std::round(state.getRawParameterValue("ARPLEN")->load()));
+    int pos=0;
+    while(pos<b.getNumSamples()){
+     if(arpSamplesRemaining<=0){
+      if(arpCurrentNote>=0)renderMidi.addEvent(juce::MidiMessage::noteOff(1,arpCurrentNote),pos);
+      const int step=arpIndex%patternLength;
+      const int heldIndex=arpIndex%heldNotes.size();
+      const int offset=(int)std::round(state.getRawParameterValue("ARPSTEP"+juce::String(step+1))->load());
+      const int note=juce::jlimit(0,127,heldNotes[heldIndex]+offset);
+      const float patternVelocity=state.getRawParameterValue("ARPV"+juce::String(step+1))->load();
+      const float velocity=juce::jlimit(0.01f,1.0f,heldVelocities[heldIndex]*patternVelocity);
+      renderMidi.addEvent(juce::MidiMessage::noteOn(1,note,velocity),pos);
+      arpCurrentNote=note;++arpIndex;arpSamplesRemaining=stepLength;
+     }
+     const int advance=juce::jmin(b.getNumSamples()-pos,arpSamplesRemaining);
+     pos+=advance;arpSamplesRemaining-=advance;
+    }
+   }
+  }
+  synth.renderNextBlock(b,renderMidi,0,b.getNumSamples());
   const float delayWet=state.getRawParameterValue("DEL")->load();
   const int delayLength=delayBuffer.getNumSamples();
   if(delayLength>1&&delayWet>0.0001f){
@@ -294,6 +346,11 @@ public:
      else if(k=="mixosc3"){setActual("MIX3",juce::jlimit(0.0f,1.0f,v));++applied;}
      else if(k=="mixosc4"){setActual("MIX4",juce::jlimit(0.0f,1.0f,v));++applied;}
      else if(k=="revwet"){setActual("REV",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="arpon"){setActual("ARPON",v>0.5f?1.0f:0.0f);++applied;}
+     else if(k=="arpspeed"){const int div=juce::jlimit(1,64,(int)std::round(v*999.0f));setActual("ARPDIV",div);++applied;}
+     else if(k=="arplength"){setActual("ARPLEN",juce::jlimit(1.0f,16.0f,std::round(v*16.0f)));++applied;}
+     else if(k.startsWith("arpnote")){const int step=k.substring(7).getIntValue();if(step>=1&&step<=16){setActual("ARPSTEP"+juce::String(step),juce::jlimit(-24.0f,24.0f,(v-0.5f)*24.0f));++applied;}}
+     else if(k.startsWith("arpvel")){const int step=k.substring(6).getIntValue();if(step>=1&&step<=16){setActual("ARPV"+juce::String(step),juce::jlimit(0.0f,1.0f,v));++applied;}}
      else if(k=="delwet"){setActual("DEL",juce::jlimit(0.0f,1.0f,v));++applied;}
      else if(k=="deltimel"){setActual("DELTIME",juce::jlimit(0.05f,1.5f,0.05f+v*1.45f));++applied;}
      else if(k=="flt1res"){setActual("RES",juce::jlimit(0.0f,1.0f,v));++applied;}
@@ -377,6 +434,7 @@ public:
  void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n)){auto tree=juce::ValueTree::fromXml(*x);auto imported=tree.getChildWithName("ImportedPreset");if(imported.isValid())importedPreset=imported.createCopy();tree.removeChild(imported,nullptr);state.replaceState(tree);}}
  juce::ValueTree importedPreset{"ImportedPreset"}; juce::String importMessage{"Nog geen preset geïmporteerd."};
  juce::Synthesiser synth; juce::Reverb reverb; juce::AudioBuffer<float> delayBuffer; int delayWritePosition=0;
+ juce::Array<int> heldNotes;juce::Array<float> heldVelocities;int arpCurrentNote=-1,arpSamplesRemaining=0,arpIndex=0;
 };
 class UniversalEditor final:public juce::AudioProcessorEditor{
 public:
