@@ -93,11 +93,11 @@ public:
     if (k0.isEmpty() || v0.isEmpty() || k0.length()>128 || v0.length()>256) continue;
     fields.set(k0,v0); ++parsed; auto k = key(k0); float v = v0.getFloatValue();
     if (k == "name" || k == "presetname") continue;
-    if (k.contains("cutoff") || k == "vcfcutoff" || k == "filterfreq") { setActual("C", v >= 0 && v <= 1 ? 100.0f + v*17900.0f : juce::jlimit(100.0f,18000.0f,v)); ++applied; }
-    else if (k.contains("attack") && (k.contains("amp") || k == "attack" || k.contains("env"))) { setActual("A", v >= 0 && v <= 1 ? v*2.0f : juce::jlimit(0.001f,2.0f,v)); ++applied; }
-    else if (k.contains("release") && (k.contains("amp") || k == "release" || k.contains("env"))) { setActual("R", v >= 0 && v <= 1 ? 0.03f+v*4.97f : juce::jlimit(0.03f,5.0f,v)); ++applied; }
-    else if (k == "volume" || k == "mastervolume" || k == "masterlevel") { setActual("V",juce::jlimit(0.05f,1.0f,v)); ++applied; }
-    else if (k.contains("detune") || k == "unison") { setActual("D",v >= 0 && v <= 1 ? v*30.0f : juce::jlimit(0.0f,30.0f,v)); ++applied; }
+    if (k.contains("cutoff") || k == "vcfcutoff" || k == "filterfreq") { setActual("C", v >= 0 && v <= 100 ? 100.0f + (v/100.0f)*17900.0f : juce::jlimit(100.0f,18000.0f,v)); ++applied; }
+    else if (k.contains("attack") && (k.contains("amp") || k == "attack" || k.contains("env"))) { setActual("A", v >= 0 && v <= 100 ? 0.001f + (v/100.0f)*(v/100.0f)*1.999f : juce::jlimit(0.001f,2.0f,v)); ++applied; }
+    else if (k.contains("release") && (k.contains("amp") || k == "release" || k.contains("env"))) { setActual("R", v >= 0 && v <= 100 ? 0.03f + (v/100.0f)*(v/100.0f)*4.97f : juce::jlimit(0.03f,5.0f,v)); ++applied; }
+    else if (k == "volume" || k == "mastervolume" || k == "masterlevel" || k == "mainvolume" || k == "mastervol") { setActual("V",juce::jlimit(0.05f,1.0f,v)); ++applied; }
+    else if (k.contains("detune") || k == "unison") { setActual("D",v >= 0 && v <= 100 ? v*0.3f : juce::jlimit(0.0f,30.0f,v)); ++applied; }
    }
    status = parsed ? "tekstvelden uitgelezen" : "geen leesbare key/value-velden";
    notes.add("Alle bronvelden blijven bewaard. Alleen herkenbare parameters zijn naar de beperkte doelknoppen vertaald; oscillator-, modulatie- en effectstructuren zijn nog niet volledig omgezet.");
