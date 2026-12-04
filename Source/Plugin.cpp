@@ -226,9 +226,15 @@ public:
    if(!found)notes.add("Geen geldige Virus C single-program SysEx-dump gevonden. De bytes blijven bewaard.");
    else notes.add("256 Virus C single parameters zijn bewaard. Cutoff, amp attack/release, patchvolume en unison-detune zijn naar de eigen synth vertaald; envelope-tijdschaling en filtercurve zijn benaderingen.");
   } else if (ext == ".mid" || ext == ".midi") { format="MIDI-bestand"; notes.add("MIDI-bestand byte voor byte bewaard; embedded SysEx events worden nog niet uitgepakt."); }
-  else if (ext == ".spf" || ext == ".sbf" || ext == ".spf2" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf") {
-   const bool isSpire=ext==".spf"||ext==".sbf"||ext==".spf2";format=isSpire?"Reveal Sound Spire":"reFX Nexus / NKS";
-   juce::String ascii;for(size_t i=0;i<n;++i){auto ch=p[i];if((ch>=32&&ch<=126)||ch=='\n'||ch=='\r'||ch=='\t')ascii+=(juce::juce_wchar)ch;else ascii+='\n';}
+  else if (ext == ".spf" || ext == ".sbf" || ext == ".spf2" || ext == ".swzip" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf" || ext == ".nxe") {
+   const bool isSpire=ext==".spf"||ext==".sbf"||ext==".spf2"||ext==".swzip";format=isSpire?"Reveal Sound Spire":"reFX Nexus / NKS";
+   if((ext==".swzip"||ext==".nxe")&&n>=4&&p[0]=='P'&&p[1]=='K'){
+    juce::ZipFile archive(file);int entries=archive.getNumEntries();
+    for(int z=0;z<entries;++z)if(auto*entry=archive.getEntry(z)){fields.set((isSpire?"spire.archive.":"nexus.archive.")+juce::String(z),entry->filename);++parsed;}
+    status=juce::String(isSpire?"Spire SWZIP-bank geopend; bestanden in bank gevonden: ":"Nexus NXE-expansion geopend; bestanden in expansion gevonden: ")+juce::String(entries);
+    notes.add("Archiefinhoud en preset-/samplebestandsnamen zijn geïnventariseerd. De interne leverancierspresets en bijbehorende samplebank worden nog niet volledig naar de eigen synth-engine vertaald.");
+   } else {
+   juce::String ascii;for(size_t i=0;i<n;++i){auto ch=p[i];if((ch>=32&&ch<=126)||ch=='\\n'||ch=='\\r'||ch=='\\t')ascii+=(juce::juce_wchar)ch;else ascii+='\\n';}
    for(auto line:juce::StringArray::fromLines(ascii)){line=line.trim();int eq=line.indexOfChar('=');if(eq<1||eq>128)continue;auto k0=line.substring(0,eq).trim(),v0=line.substring(eq+1).trim();if(v0.isEmpty()||v0.length()>128)continue;fields.set((isSpire?"spire.":"nexus.")+k0,v0);++parsed;auto k=key(k0);float v=v0.getFloatValue();
     if(k.contains("cutoff")||k.contains("filterfreq")){setActual("C",v>=0&&v<=1?100+v*17900:juce::jlimit(100.0f,18000.0f,v));++applied;}
     else if(k.contains("attack")){setActual("A",v>=0&&v<=1?0.001f+v*v*1.999f:juce::jlimit(0.001f,2.0f,v));++applied;}
@@ -240,6 +246,7 @@ public:
    }
    status=parsed?(isSpire?"Spire-bestand gescand; leesbare parametertekst gevonden":"Nexus/NKS-bestand gescand; leesbare parametertekst gevonden"):(isSpire?"Spire-container herkend; geen tekstuele parameterrecords gevonden":"Nexus/NKS-container herkend; geen tekstuele parameterrecords gevonden");
    notes.add(isSpire?"Spire is een leveranciersformaat; herkenbare tekstvelden zijn benaderend vertaald. Binaire oscillator-, wavetable-, FX- en modulatieblokken zijn nog niet gevalideerd.":"Nexus kan verwijzen naar gelicentieerde expansiesamples; de proprietary presetstructuur en samplebank worden niet als volledige Nexus-engine gereproduceerd.");
+   }
   }
   else notes.add("Onbekend presetformaat; originele bytes zijn bewaard.");
   importedPreset = juce::ValueTree("ImportedPreset");
@@ -274,7 +281,7 @@ public:
  void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff11151d));g.setColour(juce::Colour(0xff8ce6d0));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,2);}
  void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<7;++i){int x=12+i*96;labels[i].setBounds(x,75,90,24);sliders[i].setBounds(x,100,90,130);}for(int i=0;i<3;++i)buttons[i].setBounds(20+i*150,260,140,38);generate.setBounds(480,260,180,38);import.setBounds(20,315,180,38);status.setBounds(20,365,640,105);}
 private:
- void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Kies een synthpreset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.nksf;*.nxs;*.nxp");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
+ void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Kies een synthpreset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.swzip;*.nksf;*.nxs;*.nxp;*.nxe");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
  UniversalProcessor& proc;juce::Label title,status;juce::Slider sliders[7];juce::Label labels[7];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[7];juce::TextButton buttons[3],generate,import;std::unique_ptr<juce::FileChooser> chooser;
 };
 juce::AudioProcessorEditor* UniversalProcessor::createEditor(){return new UniversalEditor(*this);}
