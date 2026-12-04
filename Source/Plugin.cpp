@@ -25,7 +25,7 @@ public:
  explicit SynthVoice(juce::AudioProcessorValueTreeState& s):state(s){}
  bool canPlaySound(juce::SynthesiserSound* s) override { return dynamic_cast<juce::SynthesiserSound*>(s)!=nullptr; }
  void startNote(int midi,float velocity,juce::SynthesiserSound*,int) override {
-  phase=0; level=velocity; env.setSampleRate(getSampleRate());
+  for(auto& ph:phase)ph=0.0; level=velocity; env.setSampleRate(getSampleRate());
   juce::ADSR::Parameters p{state.getRawParameterValue("A")->load(),state.getRawParameterValue("DEC")->load(),state.getRawParameterValue("SUS")->load(),state.getRawParameterValue("R")->load()};
   env.setParameters(p); env.noteOn();
   hz=juce::MidiMessage::getMidiNoteInHertz(midi);
@@ -35,27 +35,35 @@ public:
  void controllerMoved(int,int) override {}
  void renderNextBlock(juce::AudioBuffer<float>& b,int start,int count) override {
   auto sr=getSampleRate(); if(sr<=0)return;
-  auto det=state.getRawParameterValue("D")->load();
-  auto cut=state.getRawParameterValue("C")->load();
-  auto vol=state.getRawParameterValue("V")->load();
-  auto mode=state.getRawParameterValue("M")->load();
-  float lp=0;
+  const auto det=state.getRawParameterValue("D")->load();
+  const auto cut=state.getRawParameterValue("C")->load();
+  const auto vol=state.getRawParameterValue("V")->load();
+  const auto mode=state.getRawParameterValue("M")->load();
+  const float mixes[4]={state.getRawParameterValue("MIX1")->load(),state.getRawParameterValue("MIX2")->load(),state.getRawParameterValue("MIX3")->load(),state.getRawParameterValue("MIX4")->load()};
+  float mixSum=0.0f;for(float v:mixes)mixSum+=v;if(mixSum<0.0001f)mixSum=1.0f;
+  float lp=0.0f;
   for(int i=0;i<count;++i){
-   float e=env.getNextSample(); if(!env.isActive()){clearCurrentNote();break;}
-   float f=hz/sr;
-   auto saw=[&](double p){return float(2.0*(p-std::floor(p+0.5)));};
-   float x;
-   if(mode<0.5f) x=std::sin(float(juce::MathConstants<double>::twoPi*phase));
-   else if(mode<1.5f) x=0.75f*saw(phase)+0.25f*std::sin(float(juce::MathConstants<double>::twoPi*phase));
-   else x=(saw(phase)+saw(phase*(1.0+det*0.01))+saw(phase*(1.0-det*0.01)))/3.0f;
-   phase+=f; phase-=std::floor(phase);
-   float a=1.0f-std::exp(-2.0f*juce::MathConstants<float>::pi*cut/sr);
-   lp+=a*(x-lp); float y=lp*e*level*vol*0.18f;
+   const float e=env.getNextSample(); if(!env.isActive()){clearCurrentNote();break;}
+   const double f=hz/sr;
+   auto saw=[](double p){return float(2.0*(p-std::floor(p+0.5)));};
+   float x=0.0f;
+   for(int o=0;o<4;++o){
+    const double spread=(double(o)-1.5)*double(det)*0.00045;
+    const double fo=f*(1.0+spread);
+    float v=saw(phase[o]);
+    if(mode<0.5f)v=std::sin(float(juce::MathConstants<double>::twoPi*phase[o]));
+    else if(mode<1.5f)v=0.78f*v+0.22f*std::sin(float(juce::MathConstants<double>::twoPi*phase[o]));
+    x+=v*mixes[o]/mixSum;
+    phase[o]+=fo;phase[o]-=std::floor(phase[o]);
+   }
+   if(mode>1.5f){const float sub=0.12f*std::sin(float(juce::MathConstants<double>::twoPi*phase[0]*0.5));x=0.92f*x+sub;}
+   const float a=1.0f-std::exp(-2.0f*juce::MathConstants<float>::pi*cut/sr);
+   lp+=a*(x-lp); const float y=lp*e*level*vol*0.22f;
    for(int ch=0;ch<b.getNumChannels();++ch)b.addSample(ch,start+i,y);
   }
  }
 private:
- juce::AudioProcessorValueTreeState& state; double phase=0,hz=440; float level=0; juce::ADSR env;
+ juce::AudioProcessorValueTreeState& state; double phase[4]{0,0,0,0},hz=440; float level=0; juce::ADSR env;
 };
 class SynthSound final:public juce::SynthesiserSound{
 public: bool appliesToNote(int)override{return true;} bool appliesToChannel(int)override{return true;}
@@ -77,15 +85,24 @@ public:
   p.add(std::make_unique<F>("SUS","Sustain",0.0f,1.0f,0.75f));
   p.add(std::make_unique<F>("R","Release",0.03f,5.0f,0.8f));
   p.add(std::make_unique<juce::AudioParameterChoice>("M","Mode",juce::StringArray{"Emotional","Aggressive","Full"},2));
+  p.add(std::make_unique<F>("MIX1","Oscillator 1 Mix",0.0f,1.0f,0.40f));
+  p.add(std::make_unique<F>("MIX2","Oscillator 2 Mix",0.0f,1.0f,0.30f));
+  p.add(std::make_unique<F>("MIX3","Oscillator 3 Mix",0.0f,1.0f,0.20f));
+  p.add(std::make_unique<F>("MIX4","Oscillator 4 Mix",0.0f,1.0f,0.10f));
+  p.add(std::make_unique<F>("REV","Reverb",0.0f,1.0f,0.12f));
   return p;
  }
  const juce::String getName()const override{return "Universal Synth";}
  bool acceptsMidi() const override { return true; }
  bool producesMidi() const override { return false; }
- void prepareToPlay(double sr,int)override{synth.setCurrentPlaybackSampleRate(sr);}
+ void prepareToPlay(double sr,int)override{synth.setCurrentPlaybackSampleRate(sr);reverb.reset();reverb.setSampleRate(sr);}
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==juce::AudioChannelSet::mono()||l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
- void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& m)override{juce::ScopedNoDenormals n;b.clear();synth.renderNextBlock(b,m,0,b.getNumSamples());}
+ void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& m)override{
+  juce::ScopedNoDenormals n;b.clear();synth.renderNextBlock(b,m,0,b.getNumSamples());
+  juce::Reverb::Parameters rp;rp.roomSize=0.65f;rp.damping=0.45f;rp.wetLevel=state.getRawParameterValue("REV")->load()*0.45f;rp.dryLevel=1.0f;rp.width=1.0f;rp.freezeMode=0.0f;reverb.setParameters(rp);
+  if(b.getNumChannels()>=2&&rp.wetLevel>0.0001f)reverb.processStereo(b.getWritePointer(0),b.getWritePointer(1),b.getNumSamples());
+ }
  juce::AudioProcessorEditor* createEditor()override;
  bool hasEditor()const override{return true;}
  double getTailLengthSeconds()const override{return 5;}
@@ -226,27 +243,70 @@ public:
    if(!found)notes.add("Geen geldige Virus C single-program SysEx-dump gevonden. De bytes blijven bewaard.");
    else notes.add("256 Virus C single parameters zijn bewaard. Cutoff, amp attack/release, patchvolume en unison-detune zijn naar de eigen synth vertaald; envelope-tijdschaling en filtercurve zijn benaderingen.");
   } else if (ext == ".mid" || ext == ".midi") { format="MIDI-bestand"; notes.add("MIDI-bestand byte voor byte bewaard; embedded SysEx events worden nog niet uitgepakt."); }
-  else if (ext == ".spf" || ext == ".sbf" || ext == ".spf2" || ext == ".swzip" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf" || ext == ".nxe") {
-   const bool isSpire=ext==".spf"||ext==".sbf"||ext==".spf2"||ext==".swzip";format=isSpire?"Reveal Sound Spire":"reFX Nexus / NKS";
-   if((ext==".swzip"||ext==".nxe")&&n>=4&&p[0]=='P'&&p[1]=='K'){
-    juce::ZipFile archive(file);int entries=archive.getNumEntries();
-    for(int z=0;z<entries;++z)if(auto*entry=archive.getEntry(z)){fields.set((isSpire?"spire.archive.":"nexus.archive.")+juce::String(z),entry->filename);++parsed;}
-    status=juce::String(isSpire?"Spire SWZIP-bank geopend; bestanden in bank gevonden: ":"Nexus NXE-expansion geopend; bestanden in expansion gevonden: ")+juce::String(entries);
-    notes.add("Archiefinhoud en preset-/samplebestandsnamen zijn geïnventariseerd. De interne leverancierspresets en bijbehorende samplebank worden nog niet volledig naar de eigen synth-engine vertaald.");
-   } else {
-   juce::String ascii;for(size_t i=0;i<n;++i){auto ch=p[i];if((ch>=32&&ch<=126)||ch=='\\n'||ch=='\\r'||ch=='\\t')ascii+=(juce::juce_wchar)ch;else ascii+='\\n';}
-   for(auto line:juce::StringArray::fromLines(ascii)){line=line.trim();int eq=line.indexOfChar('=');if(eq<1||eq>128)continue;auto k0=line.substring(0,eq).trim(),v0=line.substring(eq+1).trim();if(v0.isEmpty()||v0.length()>128)continue;fields.set((isSpire?"spire.":"nexus.")+k0,v0);++parsed;auto k=key(k0);float v=v0.getFloatValue();
-    if(k.contains("cutoff")||k.contains("filterfreq")){setActual("C",v>=0&&v<=1?100+v*17900:juce::jlimit(100.0f,18000.0f,v));++applied;}
-    else if(k.contains("attack")){setActual("A",v>=0&&v<=1?0.001f+v*v*1.999f:juce::jlimit(0.001f,2.0f,v));++applied;}
-    else if(k.contains("decay")){setActual("DEC",v>=0&&v<=1?0.01f+v*3.99f:juce::jlimit(0.01f,4.0f,v));++applied;}
-    else if(k.contains("sustain")){setActual("SUS",juce::jlimit(0.0f,1.0f,v));++applied;}
-    else if(k.contains("release")){setActual("R",v>=0&&v<=1?0.03f+v*v*4.97f:juce::jlimit(0.03f,5.0f,v));++applied;}
-    else if(k.contains("detune")){setActual("D",v>=0&&v<=1?v*30:juce::jlimit(0.0f,30.0f,v));++applied;}
-    else if(k.contains("volume")||k=="mastervol"){setActual("V",juce::jlimit(0.05f,1.0f,v));++applied;}
+  else if (ext == ".spf" || ext == ".spf2" || ext == ".sbf" || ext == ".swzip" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf" || ext == ".nxe") {
+   const bool isSpire=ext==".spf"||ext==".spf2"||ext==".sbf"||ext==".swzip";
+   format=isSpire?"Reveal Sound Spire":"reFX Nexus / NKS";
+   auto applyJson=[&](const void* data,size_t len,const juce::String& prefix)->bool{
+    if(len==0||len>8*1024*1024)return false;
+    auto txt=juce::String::fromUTF8((const char*)data,(int)len);
+    auto root=juce::JSON::parse(txt);auto* ro=root.getDynamicObject();if(!ro)return false;
+    auto pars=ro->getProperty("parameters");auto* po=pars.getDynamicObject();if(!po)po=ro;
+    auto nm=ro->getProperty("name").toString();if(nm.isEmpty())nm=ro->getProperty("presetName").toString();if(nm.isNotEmpty())presetName=nm;
+    auto author=ro->getProperty("author").toString();if(author.isNotEmpty())fields.set(prefix+"author",author);
+    for(auto& pr:po->getProperties()){
+     const auto k0=pr.name.toString();const auto k=key(k0);const auto val=pr.value;
+     if(!val.isDouble()&&!val.isInt()&&!val.isInt64())continue;
+     const float v=(float)presetdecode::num(val);if(!std::isfinite(v))continue;
+     fields.set(prefix+k0,val.toString());++parsed;
+     if(k=="env1att"||k=="ampattack"||k=="attack"){setActual("A",juce::jlimit(0.001f,2.0f,v));++applied;}
+     else if(k=="env1dec"||k=="ampdecay"||k=="decay"){setActual("DEC",juce::jlimit(0.01f,4.0f,v));++applied;}
+     else if(k=="env1sus"||k=="ampsustain"||k=="sustain"){setActual("SUS",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="env1rel"||k=="amprelease"||k=="release"){setActual("R",juce::jlimit(0.03f,5.0f,v));++applied;}
+     else if(k=="flt1cut"||k=="filtercutoff"||k=="cutoff"){setActual("C",v>=0.0f&&v<=1.0f?100.0f+v*17900.0f:juce::jlimit(100.0f,18000.0f,v));++applied;}
+     else if(k=="volume"||k=="mastervolume"||k=="mastervol"){setActual("V",juce::jlimit(0.05f,1.0f,v));++applied;}
+     else if(k=="osc1udet"){setActual("D",juce::jlimit(0.0f,30.0f,std::abs(v-0.5f)*60.0f));++applied;}
+     else if(k=="mixosc1"){setActual("MIX1",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="mixosc2"){setActual("MIX2",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="mixosc3"){setActual("MIX3",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="mixosc4"){setActual("MIX4",juce::jlimit(0.0f,1.0f,v));++applied;}
+     else if(k=="revwet"){setActual("REV",juce::jlimit(0.0f,1.0f,v));++applied;}
+    }
+    return true;
+   };
+   bool decoded=false;
+   if(ext==".swzip"||ext==".sbf"||ext==".nxe"){
+    if(n>=4&&p[0]=='P'&&p[1]=='K'){
+     juce::ZipFile archive(file);int entries=archive.getNumEntries();int presetEntries=0;
+     for(int z=0;z<entries;++z)if(auto*entry=archive.getEntry(z)){
+      const auto name=entry->filename;fields.set((isSpire?"spire.archive.":"nexus.archive.")+juce::String(z),name);
+      const auto lower=name.toLowerCase();
+      const bool presetFile=lower.endsWith(".spf2")||lower.endsWith(".spf")||lower.endsWith(".nxp")||lower.endsWith(".nxs")||lower.endsWith(".json")||lower.endsWith(".xml");
+      if(!presetFile)continue;
+      std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(entry));
+      if(!stream)continue;juce::MemoryBlock item;stream->readIntoMemoryBlock(item,8*1024*1024);
+      if(applyJson(item.getData(),item.getSize(),(isSpire?"spire.":"nexus.")+name+".")){++presetEntries;decoded=true;}
+     }
+     status=juce::String(isSpire?"Spire-bank uitgepakt; ":"Nexus-expansion uitgepakt; ")+juce::String(entries)+" bestanden, "+juce::String(presetEntries)+" presetbestanden als JSON verwerkt";
+     if(!decoded)notes.add("Archief is geopend en geïnventariseerd, maar bevatte geen herkenbare JSON-presets. Binaire interne presetrecords zijn nog niet gedecodeerd.");
+    }else notes.add("Dit bank-/expansionbestand heeft geen herkenbare ZIP-container.");
+   }else if(ext==".spf"||ext==".spf2"||ext==".nxp"||ext==".nxs"||ext==".nksf"){
+    decoded=applyJson(bytes.getData(),bytes.getSize(),isSpire?"spire.":"nexus.");
+    if(!decoded){
+     auto txt=juce::String::fromUTF8((const char*)p,(int)n);
+     for(auto line:juce::StringArray::fromLines(txt)){line=line.trim();int eq=line.indexOfChar('=');if(eq<=0||eq>128)continue;auto k0=line.substring(0,eq).trim(),v0=line.substring(eq+1).trim();if(v0.isEmpty()||v0.length()>128)continue;fields.set((isSpire?"spire.":"nexus.")+k0,v0);++parsed;float v=v0.getFloatValue();auto k=key(k0);
+      if(k.contains("cutoff")){setActual("C",v>=0&&v<=1?100.0f+v*17900.0f:juce::jlimit(100.0f,18000.0f,v));++applied;}
+      else if(k.contains("attack")){setActual("A",juce::jlimit(0.001f,2.0f,v));++applied;}
+      else if(k.contains("decay")){setActual("DEC",juce::jlimit(0.01f,4.0f,v));++applied;}
+      else if(k.contains("sustain")){setActual("SUS",juce::jlimit(0.0f,1.0f,v));++applied;}
+      else if(k.contains("release")){setActual("R",juce::jlimit(0.03f,5.0f,v));++applied;}
+      else if(k.contains("volume")){setActual("V",juce::jlimit(0.05f,1.0f,v));++applied;}
+     }
+     decoded=parsed>0;
+    }
+    status=decoded?(isSpire?"Spire JSON-presetparameters uitgelezen":"Nexus presettekst/JSON uitgelezen"):(isSpire?"Spire-bestand herkend maar geen leesbare JSON-parameters gevonden":"Nexus-bestand herkend maar geen leesbare presetparameters gevonden");
    }
-   status=parsed?(isSpire?"Spire-bestand gescand; leesbare parametertekst gevonden":"Nexus/NKS-bestand gescand; leesbare parametertekst gevonden"):(isSpire?"Spire-container herkend; geen tekstuele parameterrecords gevonden":"Nexus/NKS-container herkend; geen tekstuele parameterrecords gevonden");
-   notes.add(isSpire?"Spire is een leveranciersformaat; herkenbare tekstvelden zijn benaderend vertaald. Binaire oscillator-, wavetable-, FX- en modulatieblokken zijn nog niet gevalideerd.":"Nexus kan verwijzen naar gelicentieerde expansiesamples; de proprietary presetstructuur en samplebank worden niet als volledige Nexus-engine gereproduceerd.");
-   }
+   if(decoded)notes.add("De volledige gevonden parameterlijst is in de projectsessie bewaard. Oscillator-mixen, amp-envelope, filter, unison-detune en reverb zijn naar de eigen synth-engine vertaald; proprietary wavetables, samplelagen en alle vendor-FX/modulaties zijn niet identiek.");
+   else notes.add(isSpire?"Spire-bronbestand is bewaard; verdere decoderondersteuning is nodig voor deze variant.":"Nexus-bronbestand is bewaard. Sampleafhankelijke presets vereisen ook de bijbehorende samples; deze worden niet uit een presetbestand alleen gereconstrueerd.");
   }
   else notes.add("Onbekend presetformaat; originele bytes zijn bewaard.");
   importedPreset = juce::ValueTree("ImportedPreset");
@@ -263,7 +323,7 @@ public:
  void getStateInformation(juce::MemoryBlock& d)override{auto tree=state.copyState();tree.addChild(importedPreset.createCopy(),-1,nullptr);if(auto x=tree.createXml())copyXmlToBinary(*x,d);}
  void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n)){auto tree=juce::ValueTree::fromXml(*x);auto imported=tree.getChildWithName("ImportedPreset");if(imported.isValid())importedPreset=imported.createCopy();tree.removeChild(imported,nullptr);state.replaceState(tree);}}
  juce::ValueTree importedPreset{"ImportedPreset"}; juce::String importMessage{"Nog geen preset geïmporteerd."};
- juce::Synthesiser synth;
+ juce::Synthesiser synth; juce::Reverb reverb;
 };
 class UniversalEditor final:public juce::AudioProcessorEditor{
 public:
