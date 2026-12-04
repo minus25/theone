@@ -160,11 +160,10 @@ public:
    bool found=false;
    for(size_t i=0;i+266<=n && !found;++i) {
     if(p[i]!=0xF0||p[i+1]!=0x00||p[i+2]!=0x20||p[i+3]!=0x33||p[i+4]!=0x01||p[i+6]!=0x10)continue;
-    size_t end=i+265; bool hasChecksum=false;
-    if(end<n && p[end]==0x7F && end+1<n && p[end+1]==0xF7) { hasChecksum=true; ++end; }
-    else if(end<n && p[end]==0xF7) {}
+    bool hasChecksum=false;
+    if(i+266<n && p[i+266]==0xF7) hasChecksum=true;
+    else if(i+265<n && p[i+265]==0xF7) hasChecksum=false;
     else continue;
-    if(end-i+1!=(hasChecksum?267u:266u))continue;
     if(hasChecksum){unsigned sum=0;for(size_t k=i+5;k<i+265;++k)sum+=p[k];if((sum&0x7F)!=p[i+265]){notes.add("Virus C SysEx-checksum klopt niet; patch niet toegepast.");continue;}}
     const auto* d=p+i+9;
     for(int k=0;k<256;++k)fields.set(juce::String(k<128?"virus.pageA.":"virus.pageB.")+juce::String(k%128),juce::String(d[k]));
