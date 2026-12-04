@@ -104,15 +104,41 @@ public:
    format = "VST2 FXP/FXB (Serum 1 / Sylenth1 e.a.)";
    if (n >= 60 && std::memcmp(p,"CcnK",4)==0) {
     auto kind = juce::String::fromUTF8(reinterpret_cast<const char*>(p+8),4);
-    if (kind == "FxCk") {
-     auto count = (juce::uint32(p[24])<<24)|(juce::uint32(p[25])<<16)|(juce::uint32(p[26])<<8)|juce::uint32(p[27]);
-     if (count <= 4096 && 56u + size_t(count)*4u <= n) {
-      for (juce::uint32 i=0;i<count;++i) { auto off=56+i*4; juce::uint32 bits=(juce::uint32(p[off])<<24)|(juce::uint32(p[off+1])<<16)|(juce::uint32(p[off+2])<<8)|juce::uint32(p[off+3]); float f; std::memcpy(&f,&bits,4); if(std::isfinite(f)) fields.set("vst2.parameter."+juce::String(i),juce::String(f,8)); }
-      parsed=(int)count; status="generieke VST2-parameters uitgelezen";
+    auto pluginId = juce::String::fromUTF8(reinterpret_cast<const char*>(p+16),4);
+    if (kind == "FPCh" && pluginId == "XfsX" && n >= 64) {
+     const auto chunkLength = (juce::uint32(p[56])<<24)|(juce::uint32(p[57])<<16)|(juce::uint32(p[58])<<8)|juce::uint32(p[59]);
+     if (chunkLength > 0 && chunkLength <= n-60) {
+      juce::MemoryInputStream compressed(p+60,chunkLength,false);
+      juce::GZIPDecompressorInputStream decoder(&compressed,false,juce::GZIPDecompressorInputStream::zlibFormat);
+      juce::MemoryBlock raw;
+      decoder.readIntoMemoryBlock(raw,8*1024*1024);
+      if (raw.getSize() > 0x3460 + 46*4) {
+       const auto* q=static_cast<const juce::uint8*>(raw.getData());
+       auto serumFloat=[&](size_t offset){juce::uint32 bits=juce::uint32(q[offset])|(juce::uint32(q[offset+1])<<8)|(juce::uint32(q[offset+2])<<16)|(juce::uint32(q[offset+3])<<24);float v=0;std::memcpy(&v,&bits,4);return v;};
+       const int ids[]={0,1,35,36,37,38,39,45,46};
+       const char* names[]={"mastervol","a_vol","env1_atk_ms","env1_hold_ms","env1_dec_s","env1_sus","env1_rel_ms","fil_cutoff","fil_reso"};
+       for(int i=0;i<9;++i){float v=serumFloat(0x3460+size_t(ids[i])*4);if(std::isfinite(v))fields.set(juce::String("serum1.")+names[i],juce::String(v,8));}
+       const float master=serumFloat(0x3460);
+       const float attackMs=serumFloat(0x3460+35*4);
+       const float releaseMs=serumFloat(0x3460+39*4);
+       const float cutoff=serumFloat(0x3460+45*4);
+       if(std::isfinite(master)){setActual("V",juce::jlimit(0.05f,1.0f,master));++applied;}
+       if(std::isfinite(attackMs)){setActual("A",juce::jlimit(0.001f,2.0f,attackMs/1000.0f));++applied;}
+       if(std::isfinite(releaseMs)){setActual("R",juce::jlimit(0.03f,5.0f,releaseMs/1000.0f));++applied;}
+       if(std::isfinite(cutoff)){setActual("C",cutoff>=0.0f&&cutoff<=1.0f?100.0f+cutoff*17900.0f:juce::jlimit(100.0f,18000.0f,cutoff));++applied;}
+       parsed=9;status="Serum 1 zlib-klankdata en kernparameters uitgelezen";
+      } else notes.add("Serum 1 zlib-blok is uitgepakt, maar de verwachte parameterzone ontbreekt of is te kort.");
+     } else notes.add("Serum 1 FXP chunklengte is ongeldig.");
+    } else if (kind == "FxCk") {
+     const auto count=(juce::uint32(p[24])<<24)|(juce::uint32(p[25])<<16)|(juce::uint32(p[26])<<8)|juce::uint32(p[27]);
+     if(count<=4096 && 56u+size_t(count)*4u<=n) {
+      for(juce::uint32 i=0;i<count;++i){const auto off=56+i*4;const juce::uint32 bits=(juce::uint32(p[off])<<24)|(juce::uint32(p[off+1])<<16)|(juce::uint32(p[off+2])<<8)|juce::uint32(p[off+3]);float f=0;std::memcpy(&f,&bits,4);if(std::isfinite(f))fields.set("vst2.parameter."+juce::String(i),juce::String(f,8));}
+      parsed=(int)count;status="generieke VST2-parameters uitgelezen";
      }
-    }
-   }
-   notes.add("Vendor-specifieke FXP-chunks zijn byte voor byte bewaard. Zonder geverifieerde Serum/Sylenth-parameterkaart worden parameterindexen niet geraden of verkeerd toegewezen.");
+    } else notes.add("Dit FXP/FXB-bestand is geen herkenbare Serum 1 of generieke parameterpreset. De volledige bron blijft bewaard.");
+   } else notes.add("Geen geldige CcnK-header gevonden. De bronbytes zijn wel in de projectsessie bewaard.");
+   if(format.contains("Serum 1") && applied>0) notes.add("Serum 1: mastervolume, amp-envelope attack/release en filter-cutoff zijn naar de eigen synth vertaald. Overige parameters en wavetable-inhoud blijven bewaard maar zijn nog niet volledig nagebouwd.");
+   else notes.add("Sylenth1 en andere vendor-specifieke FXP-chunks zijn byte voor byte bewaard. Hun interne parameterindeling vraagt een aparte, geverifieerde decoder.");
   } else if (ext == ".serumpreset") {
    format = "Serum 2";
    if (n >= 13 && std::memcmp(p,"XferJson\0",9)==0) {
