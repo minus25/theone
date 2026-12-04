@@ -8,7 +8,7 @@ public:
  bool canPlaySound(juce::SynthesiserSound* s) override { return dynamic_cast<juce::SynthesiserSound*>(s)!=nullptr; }
  void startNote(int midi,float velocity,juce::SynthesiserSound*,int) override {
   phase=0; level=velocity; env.setSampleRate(getSampleRate());
-  juce::ADSR::Parameters p{state.getRawParameterValue("A")->load(),0.12f,0.75f,state.getRawParameterValue("R")->load()};
+  juce::ADSR::Parameters p{state.getRawParameterValue("A")->load(),state.getRawParameterValue("DEC")->load(),state.getRawParameterValue("SUS")->load(),state.getRawParameterValue("R")->load()};
   env.setParameters(p); env.noteOn();
   hz=juce::MidiMessage::getMidiNoteInHertz(midi);
  }
@@ -55,6 +55,8 @@ public:
   p.add(std::make_unique<F>("C","Filter",100.0f,18000.0f,9000.0f));
   p.add(std::make_unique<F>("D","Detune",0.0f,30.0f,12.0f));
   p.add(std::make_unique<F>("A","Attack",0.001f,2.0f,0.02f));
+  p.add(std::make_unique<F>("DEC","Decay",0.01f,4.0f,0.12f));
+  p.add(std::make_unique<F>("SUS","Sustain",0.0f,1.0f,0.75f));
   p.add(std::make_unique<F>("R","Release",0.03f,5.0f,0.8f));
   p.add(std::make_unique<juce::AudioParameterChoice>("M","Mode",juce::StringArray{"Emotional","Aggressive","Full"},2));
   return p;
@@ -95,6 +97,8 @@ public:
     if (k == "name" || k == "presetname") continue;
     if (k.contains("cutoff") || k == "vcfcutoff" || k == "filterfreq") { setActual("C", v >= 0 && v <= 100 ? 100.0f + (v/100.0f)*17900.0f : juce::jlimit(100.0f,18000.0f,v)); ++applied; }
     else if (k.contains("attack") && (k.contains("amp") || k == "attack" || k.contains("env"))) { setActual("A", v >= 0 && v <= 100 ? 0.001f + (v/100.0f)*(v/100.0f)*1.999f : juce::jlimit(0.001f,2.0f,v)); ++applied; }
+    else if (k.contains("decay") && (k.contains("amp") || k == "decay" || k.contains("env"))) { setActual("DEC", v >= 0 && v <= 100 ? 0.01f + (v/100.0f)*3.99f : juce::jlimit(0.01f,4.0f,v)); ++applied; }
+    else if (k.contains("sustain") && (k.contains("amp") || k == "sustain" || k.contains("env"))) { setActual("SUS", v >= 0 && v <= 100 ? v/100.0f : juce::jlimit(0.0f,1.0f,v)); ++applied; }
     else if (k.contains("release") && (k.contains("amp") || k == "release" || k.contains("env"))) { setActual("R", v >= 0 && v <= 100 ? 0.03f + (v/100.0f)*(v/100.0f)*4.97f : juce::jlimit(0.03f,5.0f,v)); ++applied; }
     else if (k == "volume" || k == "mastervolume" || k == "masterlevel" || k == "mainvolume" || k == "mastervol") { setActual("V",juce::jlimit(0.05f,1.0f,v)); ++applied; }
     else if (k.contains("detune") || k == "unison") { setActual("D",v >= 0 && v <= 100 ? v*0.3f : juce::jlimit(0.0f,30.0f,v)); ++applied; }
@@ -115,30 +119,37 @@ public:
      if(raw.getSize()>0x3460+46*4) {
       const auto* q=static_cast<const juce::uint8*>(raw.getData());
       auto getF=[&](size_t o){juce::uint32 bits=juce::uint32(q[o])|(juce::uint32(q[o+1])<<8)|(juce::uint32(q[o+2])<<16)|(juce::uint32(q[o+3])<<24);float v=0;std::memcpy(&v,&bits,4);return v;};
-      const int ids[]={0,1,35,36,37,38,39,45,46};const char* names[]={"mastervol","a_vol","env1_atk_ms","env1_hold_ms","env1_dec_s","env1_sus","env1_rel_ms","fil_cutoff","fil_reso"};
-      for(int i=0;i<9;++i){float v=getF(0x3460+size_t(ids[i])*4);if(std::isfinite(v))fields.set(juce::String("serum1.")+names[i],juce::String(v,8));}
-      float master=getF(0x3460), atk=getF(0x3460+35*4), rel=getF(0x3460+39*4), cut=getF(0x3460+45*4);
+      for(int i=0;i<299;++i){float v=getF(0x3460+size_t(i)*4);if(std::isfinite(v))fields.set("serum1.param."+juce::String(i),juce::String(v,8));}
+      const int ids[]={0,1,7,35,36,37,38,39,45,46};const char* names[]={"mastervol","a_vol","a_unidet","env1_atk_ms","env1_hold_ms","env1_dec_s","env1_sus_db","env1_rel_ms","fil_cutoff","fil_reso"};
+      for(int i=0;i<10;++i){float v=getF(0x3460+size_t(ids[i])*4);if(std::isfinite(v))fields.set(juce::String("serum1.")+names[i],juce::String(v,8));}
+      float master=getF(0x3460), detune=getF(0x3460+7*4), atk=getF(0x3460+35*4), decay=getF(0x3460+37*4), susDb=getF(0x3460+38*4), rel=getF(0x3460+39*4), cut=getF(0x3460+45*4);
       if(std::isfinite(master)){setActual("V",juce::jlimit(0.05f,1.0f,master));++applied;}
+      if(std::isfinite(detune)){setActual("D",juce::jlimit(0.0f,30.0f,detune*30.0f));++applied;}
       if(std::isfinite(atk)){setActual("A",juce::jlimit(0.001f,2.0f,atk/1000.0f));++applied;}
+      if(std::isfinite(decay)){setActual("DEC",juce::jlimit(0.01f,4.0f,decay));++applied;}
+      if(std::isfinite(susDb)){const float sus=susDb>=0.0f&&susDb<=1.0f?susDb:std::pow(10.0f,susDb/20.0f);setActual("SUS",juce::jlimit(0.0f,1.0f,sus));++applied;}
       if(std::isfinite(rel)){setActual("R",juce::jlimit(0.03f,5.0f,rel/1000.0f));++applied;}
       if(std::isfinite(cut)){setActual("C",cut>=0&&cut<=1?100.0f+cut*17900.0f:juce::jlimit(100.0f,18000.0f,cut));++applied;}
-      parsed=9;status="Serum 1 zlib-klankdata en kernparameters uitgelezen";
+      parsed=299;status="Serum 1 zlib-klankdata en 299 synthparameters uitgelezen";
      } else notes.add("Serum 1 chunk is uitgepakt, maar de verwachte parameterzone ontbreekt.");
     } else if(kind=="FPCh" && pluginId=="syl1" && chunkLength>0 && chunkLength<=n-60) {
      const auto* q=p+60;
      if(chunkLength>=20+990 && std::memcmp(q,"1lys",4)==0) {
       auto getF=[&](size_t o){juce::uint32 bits=juce::uint32(q[o])|(juce::uint32(q[o+1])<<8)|(juce::uint32(q[o+2])<<16)|(juce::uint32(q[o+3])<<24);float v=0;std::memcpy(&v,&bits,4);return v;};
       const size_t base=20;
-      const float attack=getF(base+20), release=getF(base+28), cutoff=getF(base+188), volume=getF(base+292), detune=getF(base+344);
-      const char* names[]={"ampEnvAAttack","ampEnvARelease","filterACutoff","mainVolume","oscA1Detune"};
-      const float vals[]={attack,release,cutoff,volume,detune};
-      for(int i=0;i<5;++i)if(std::isfinite(vals[i]))fields.set(juce::String("sylenth1.")+names[i],juce::String(vals[i],8));
+      const float attack=getF(base+20), decay=getF(base+24), release=getF(base+28), sustain=getF(base+32), cutoff=getF(base+188), volume=getF(base+292), detune=getF(base+344);
+      const char* names[]={"ampEnvAAttack","ampEnvADecay","ampEnvARelease","ampEnvASustain","filterACutoff","mainVolume","oscA1Detune"};
+      const float vals[]={attack,decay,release,sustain,cutoff,volume,detune};
+      for(int i=0;i<7;++i)if(std::isfinite(vals[i]))fields.set(juce::String("sylenth1.")+names[i],juce::String(vals[i],8));
+      for(size_t off=0;off<990;off+=4){float v=getF(base+off);if(std::isfinite(v))fields.set("sylenth1.raw."+juce::String((int)off),juce::String(v,8));}
       if(std::isfinite(volume)){setActual("V",juce::jlimit(0.05f,1.0f,volume/10.0f));++applied;}
       if(std::isfinite(attack)){setActual("A",juce::jlimit(0.001f,2.0f,attack/5.0f));++applied;}
+      if(std::isfinite(decay)){setActual("DEC",juce::jlimit(0.01f,4.0f,decay/2.5f));++applied;}
+      if(std::isfinite(sustain)){setActual("SUS",juce::jlimit(0.0f,1.0f,sustain/10.0f));++applied;}
       if(std::isfinite(release)){setActual("R",juce::jlimit(0.03f,5.0f,release/2.0f));++applied;}
       if(std::isfinite(cutoff)){setActual("C",juce::jlimit(100.0f,18000.0f,cutoff));++applied;}
       if(std::isfinite(detune)){setActual("D",juce::jlimit(0.0f,30.0f,detune*3.0f));++applied;}
-      parsed=5;status="Sylenth1 FXP-parameters uitgelezen";
+      parsed=7;status="Sylenth1 FXP-envelope-, filter- en oscillatorparameters uitgelezen";
      } else notes.add("Sylenth1 FXP-header herkend, maar de inhoudsversie of lengte wijkt af; bron is bewaard.");
     } else if(kind=="FxCk") {
      const auto count=(juce::uint32(p[24])<<24)|(juce::uint32(p[25])<<16)|(juce::uint32(p[26])<<8)|juce::uint32(p[27]);
@@ -172,9 +183,9 @@ public:
     const auto* d=p+i+9;
     for(int k=0;k<256;++k)fields.set(juce::String(k<128?"virus.pageA.":"virus.pageB.")+juce::String(k%128),juce::String(d[k]));
     juce::String nm;for(int k=0;k<10;++k){const auto ch=d[240+k];if(ch>=32&&ch<127)nm+=(juce::juce_wchar)ch;}if(nm.trim().isNotEmpty())presetName=nm.trim();
-    const float cutoff=d[40]/127.0f, attack=d[59]/127.0f, release=d[63]/127.0f, volume=d[91]/127.0f, detune=d[98]/127.0f;
-    setActual("C",100.0f+cutoff*17900.0f);setActual("A",0.001f+attack*attack*1.999f);setActual("R",0.03f+release*release*4.97f);setActual("V",juce::jlimit(0.05f,1.0f,volume));setActual("D",detune*30.0f);
-    applied=5;parsed=256;status="Virus C single-dump parameters en patchnaam uitgelezen";found=true;
+    const float cutoff=d[40]/127.0f, attack=d[59]/127.0f, decay=d[60]/127.0f, sustain=d[61]/127.0f, release=d[63]/127.0f, volume=d[91]/127.0f, detune=d[98]/127.0f;
+    setActual("C",100.0f+cutoff*17900.0f);setActual("A",0.001f+attack*attack*1.999f);setActual("DEC",0.01f+decay*decay*3.99f);setActual("SUS",sustain);setActual("R",0.03f+release*release*4.97f);setActual("V",juce::jlimit(0.05f,1.0f,volume));setActual("D",detune*30.0f);
+    applied=7;parsed=256;status="Virus C single-dump parameters en patchnaam uitgelezen";found=true;
    }
    if(!found)notes.add("Geen geldige Virus C single-program SysEx-dump gevonden. De bytes blijven bewaard.");
    else notes.add("256 Virus C single parameters zijn bewaard. Cutoff, amp attack/release, patchvolume en unison-detune zijn naar de eigen synth vertaald; envelope-tijdschaling en filtercurve zijn benaderingen.");
@@ -201,21 +212,21 @@ public:
 class UniversalEditor final:public juce::AudioProcessorEditor{
 public:
  explicit UniversalEditor(UniversalProcessor& p):AudioProcessorEditor(p),proc(p){
-  setSize(680,485); title.setText("UNIVERSAL SYNTH",juce::dontSendNotification);addAndMakeVisible(title);
-  const char* ids[]={"V","C","D","A","R"}; const char* names[]={"Volume","Filter","Detune","Attack","Release"};
-  for(int i=0;i<5;++i){sliders[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);sliders[i].setTextBoxStyle(juce::Slider::TextBoxBelow,false,70,20);addAndMakeVisible(sliders[i]);labels[i].setText(names[i],juce::dontSendNotification);labels[i].setJustificationType(juce::Justification::centred);addAndMakeVisible(labels[i]);attach[i]=std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.state,ids[i],sliders[i]);}
+  setSize(700,500); title.setText("UNIVERSAL SYNTH",juce::dontSendNotification);addAndMakeVisible(title);
+  const char* ids[]={"V","C","D","A","DEC","SUS","R"}; const char* names[]={"Volume","Filter","Detune","Attack","Decay","Sustain","Release"};
+  for(int i=0;i<7;++i){sliders[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);sliders[i].setTextBoxStyle(juce::Slider::TextBoxBelow,false,70,20);addAndMakeVisible(sliders[i]);labels[i].setText(names[i],juce::dontSendNotification);labels[i].setJustificationType(juce::Justification::centred);addAndMakeVisible(labels[i]);attach[i]=std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.state,ids[i],sliders[i]);}
   const char* styles[]={"EMOTIONAL","AGGRESSIVE","FULL"};for(int i=0;i<3;++i){buttons[i].setButtonText(styles[i]);addAndMakeVisible(buttons[i]);buttons[i].onClick=[this,i]{style(i);};}
-  generate.setButtonText("GENERATE");addAndMakeVisible(generate);generate.onClick=[this]{auto r=juce::Random();set("V",r.nextFloat()*0.5f+0.4f);set("C",r.nextFloat()*14000+1500);set("D",r.nextFloat()*24);set("A",r.nextFloat()*0.25f);set("R",r.nextFloat()*2+0.2f);style(r.nextInt(3));};
+  generate.setButtonText("GENERATE");addAndMakeVisible(generate);generate.onClick=[this]{auto r=juce::Random();set("V",r.nextFloat()*0.5f+0.4f);set("C",r.nextFloat()*14000+1500);set("D",r.nextFloat()*24);set("A",r.nextFloat()*0.25f);set("DEC",r.nextFloat()*2.5f+0.1f);set("SUS",r.nextFloat()*0.6f+0.35f);set("R",r.nextFloat()*2+0.2f);style(r.nextInt(3));};
   import.setButtonText("IMPORT PRESET");addAndMakeVisible(import);import.onClick=[this]{choosePreset();};
   status.setText(proc.getImportMessage(),juce::dontSendNotification);status.setJustificationType(juce::Justification::topLeft);status.setColour(juce::Label::textColourId,juce::Colour(0xffc7d0da));addAndMakeVisible(status);
  }
  void set(const char* id,float v){auto* q=proc.state.getParameter(id);q->setValueNotifyingHost(q->convertTo0to1(v));}
- void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("R",3.8f);set("D",18);set("C",6500);}else if(i==1){set("A",0.001f);set("R",0.22f);set("D",4);set("C",11000);}else{set("A",0.015f);set("R",1.1f);set("D",22);set("C",14500);}}
+ void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("DEC",1.6f);set("SUS",0.82f);set("R",3.8f);set("D",18);set("C",6500);}else if(i==1){set("A",0.001f);set("DEC",0.08f);set("SUS",0.35f);set("R",0.22f);set("D",4);set("C",11000);}else{set("A",0.015f);set("DEC",0.7f);set("SUS",0.72f);set("R",1.1f);set("D",22);set("C",14500);}}
  void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff11151d));g.setColour(juce::Colour(0xff8ce6d0));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,2);}
- void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<5;++i){int x=22+i*130;labels[i].setBounds(x,75,120,24);sliders[i].setBounds(x,100,120,130);}for(int i=0;i<3;++i)buttons[i].setBounds(20+i*150,260,140,38);generate.setBounds(480,260,180,38);import.setBounds(20,315,180,38);status.setBounds(20,365,640,105);}
+ void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<7;++i){int x=12+i*96;labels[i].setBounds(x,75,90,24);sliders[i].setBounds(x,100,90,130);}for(int i=0;i<3;++i)buttons[i].setBounds(20+i*150,260,140,38);generate.setBounds(480,260,180,38);import.setBounds(20,315,180,38);status.setBounds(20,365,640,105);}
 private:
  void choosePreset(){chooser=std::make_unique<juce::FileChooser>("Kies een synthpreset",juce::File{},"*.fxp;*.fxb;*.h2p;*.syx;*.mid;*.midi;*.SerumPreset;*.spf;*.sbf;*.spf2;*.nksf;*.nxs;*.nxp");chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[this](const juce::FileChooser& c){auto f=c.getResult();if(f.existsAsFile()){proc.importPreset(f);status.setText(proc.getImportMessage(),juce::dontSendNotification);}});}
- UniversalProcessor& proc;juce::Label title,status;juce::Slider sliders[5];juce::Label labels[5];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[5];juce::TextButton buttons[3],generate,import;std::unique_ptr<juce::FileChooser> chooser;
+ UniversalProcessor& proc;juce::Label title,status;juce::Slider sliders[7];juce::Label labels[7];std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach[7];juce::TextButton buttons[3],generate,import;std::unique_ptr<juce::FileChooser> chooser;
 };
 juce::AudioProcessorEditor* UniversalProcessor::createEditor(){return new UniversalEditor(*this);}
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new UniversalProcessor();}
