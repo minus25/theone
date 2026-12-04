@@ -275,6 +275,28 @@ public:
       if(std::isfinite(detune)){setActual("D",juce::jlimit(0.0f,30.0f,detune*3.0f));++applied;}
       parsed=7;status="Sylenth1 FXP-envelope-, filter- en oscillatorparameters uitgelezen";
      } else notes.add("Sylenth1 FXP-header herkend, maar de inhoudsversie of lengte wijkt af; bron is bewaard.");
+    } else if(kind=="FPCh" && pluginId=="NEXU" && chunkLength>0 && chunkLength<=n-60) {
+     const auto* q=p+60;
+     fields.set("nexus.fxp.pluginId",pluginId);
+     fields.set("nexus.fxp.pluginVersion",juce::String((juce::uint32(p[20])<<24)|(juce::uint32(p[21])<<16)|(juce::uint32(p[22])<<8)|juce::uint32(p[23])));
+     fields.set("nexus.fxp.chunkSize",juce::String(chunkLength));
+     fields.set("nexus.fxp.chunkSignature",juce::String::toHexString(q,(int)juce::jmin<juce::uint32>(chunkLength,32)));
+     juce::String readable; int strings=0;
+     for(juce::uint32 pos=0;pos<chunkLength;){
+      while(pos<chunkLength&&(q[pos]<32||q[pos]>126))++pos;
+      const auto begin=pos;
+      while(pos<chunkLength&&q[pos]>=32&&q[pos]<=126)++pos;
+      const auto count=pos-begin;
+      if(count>=4&&count<=128&&strings<256){
+       auto value=juce::String::fromUTF8((const char*)q+begin,(int)count).trim();
+       if(value.isNotEmpty()){fields.set("nexus.fxp.text."+juce::String(strings++),value);if(readable.isNotEmpty())readable+=" | ";readable+=value;}
+      }
+     }
+     fields.set("nexus.fxp.readableStringCount",juce::String(strings));
+     if(readable.isNotEmpty())fields.set("nexus.fxp.readableTextPreview",readable.substring(0,2048));
+     parsed=strings;
+     status="Nexus VST2-presetcontainer herkend; binaire inhoud en leesbare metadata geïndexeerd";
+     notes.add("Nexus gebruikt een eigen binaire presetinhoud. De originele presetbytes blijven behouden; alleen expliciet leesbare tekst is uitgelezen. Er worden geen willekeurige binaire waarden als synthknoppen geïnterpreteerd.");
     } else if(kind=="FxCk") {
      const auto count=(juce::uint32(p[24])<<24)|(juce::uint32(p[25])<<16)|(juce::uint32(p[26])<<8)|juce::uint32(p[27]);
      if(count<=4096 && 56u+size_t(count)*4u<=n) {
