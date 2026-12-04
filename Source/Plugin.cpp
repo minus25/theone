@@ -28,7 +28,7 @@ public:
   for(auto& ph:phase)ph=0.0; level=velocity; env.setSampleRate(getSampleRate());
   juce::ADSR::Parameters p{state.getRawParameterValue("A")->load(),state.getRawParameterValue("DEC")->load(),state.getRawParameterValue("SUS")->load(),state.getRawParameterValue("R")->load()};
   env.setParameters(p); env.noteOn();
-  hz=juce::MidiMessage::getMidiNoteInHertz(midi);
+  hz=juce::MidiMessage::getMidiNoteInHertz(midi); noteAgeSeconds=0.0;
  }
  void stopNote(float,bool tail) override { env.noteOff(); if(!tail){env.reset();clearCurrentNote();} }
  void pitchWheelMoved(int) override {}
@@ -47,7 +47,12 @@ public:
   float lp=0.0f;
   for(int i=0;i<count;++i){
    const float e=env.getNextSample(); if(!env.isActive()){clearCurrentNote();break;}
-   const double f=hz/sr;
+   const float drop=state.getRawParameterValue("PITCHDROP")->load();
+   const float vib=state.getRawParameterValue("VIBRATE")->load();
+   const float vibRate=state.getRawParameterValue("VIBRATE_RATE")->load();
+   const double pitchMotion=-double(drop)*std::exp(-noteAgeSeconds*18.0)+double(vib)*std::sin(juce::MathConstants<double>::twoPi*double(vibRate)*noteAgeSeconds);
+   const double f=(hz/sr)*std::pow(2.0,pitchMotion/12.0);
+   noteAgeSeconds+=1.0/sr;
    auto saw=[](double p){return float(2.0*(p-std::floor(p+0.5)));};
    float x=0.0f;
    for(int o=0;o<4;++o){
@@ -69,7 +74,7 @@ public:
   }
  }
 private:
- juce::AudioProcessorValueTreeState& state; double phase[4]{0,0,0,0},hz=440; float level=0; juce::ADSR env;
+ juce::AudioProcessorValueTreeState& state; double phase[4]{0,0,0,0},hz=440,noteAgeSeconds=0.0; float level=0; juce::ADSR env;
 };
 class SynthSound final:public juce::SynthesiserSound{
 public: bool appliesToNote(int)override{return true;} bool appliesToChannel(int)override{return true;}
@@ -99,6 +104,9 @@ public:
   p.add(std::make_unique<F>("DEL","Delay",0.0f,1.0f,0.0f));
   p.add(std::make_unique<F>("DELTIME","Delay Time",0.05f,1.5f,0.35f));
   p.add(std::make_unique<F>("RES","Filter Resonance",0.0f,1.0f,0.0f));
+  p.add(std::make_unique<F>("PITCHDROP","Pitch Drop",0.0f,24.0f,0.0f));
+  p.add(std::make_unique<F>("VIBRATE","Vibrato Depth",0.0f,2.0f,0.0f));
+  p.add(std::make_unique<F>("VIBRATE_RATE","Vibrato Rate",1.0f,12.0f,5.2f));
   for(int i=1;i<=4;++i){
    const auto suffix=juce::String(i);
    p.add(std::make_unique<F>("TUNE"+suffix,"Oscillator Tune "+suffix,-48.0f,48.0f,0.0f));
@@ -463,7 +471,7 @@ public:
   status.setText(proc.getImportMessage(),juce::dontSendNotification);status.setJustificationType(juce::Justification::topLeft);status.setColour(juce::Label::textColourId,juce::Colour(0xffc7d0da));addAndMakeVisible(status);
  }
  void set(const char* id,float v){auto* q=proc.state.getParameter(id);q->setValueNotifyingHost(q->convertTo0to1(v));}
- void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("DEC",1.6f);set("SUS",0.82f);set("R",3.8f);set("D",18);set("C",6500);}else if(i==1){set("A",0.001f);set("DEC",0.08f);set("SUS",0.35f);set("R",0.22f);set("D",4);set("C",11000);}else{set("A",0.015f);set("DEC",0.7f);set("SUS",0.72f);set("R",1.1f);set("D",22);set("C",14500);}}
+ void style(int i){set("M",float(i)*0.5f);if(i==0){set("A",0.18f);set("DEC",1.6f);set("SUS",0.82f);set("R",3.8f);set("D",18);set("C",6500);set("PITCHDROP",12.0f);set("VIBRATE",0.32f);set("VIBRATE_RATE",5.2f);}else if(i==1){set("A",0.001f);set("DEC",0.08f);set("SUS",0.35f);set("R",0.22f);set("D",4);set("C",11000);set("PITCHDROP",1.5f);set("VIBRATE",0.0f);}else{set("A",0.015f);set("DEC",0.7f);set("SUS",0.72f);set("R",1.1f);set("D",22);set("C",14500);set("PITCHDROP",0.0f);set("VIBRATE",0.0f);}}
  void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff11151d));g.setColour(juce::Colour(0xff8ce6d0));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8),12,2);}
  void resized()override{title.setBounds(20,12,640,45);for(int i=0;i<7;++i){int x=12+i*96;labels[i].setBounds(x,75,90,24);sliders[i].setBounds(x,100,90,130);}for(int i=0;i<3;++i)buttons[i].setBounds(20+i*150,260,140,38);generate.setBounds(480,260,180,38);import.setBounds(20,315,180,38);status.setBounds(20,365,640,105);}
 private:
