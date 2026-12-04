@@ -284,7 +284,7 @@ public:
     const size_t jsonOffset=17;
     if(jsonLen>0&&jsonLen<=1024*1024&&jsonLen<=n-jsonOffset&&n-jsonOffset-(size_t)jsonLen>=8){
      auto meta=juce::JSON::parse(juce::String::fromUTF8((const char*)p+jsonOffset,(int)jsonLen));
-     if(auto*o=meta.getDynamicObject()){auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(nm.isNotEmpty())presetName=nm;}
+     if(auto*o=meta.getDynamicObject()){auto nm=o->getProperty("presetName").toString();if(nm.isEmpty())nm=o->getProperty("name").toString();if(applyToEngine&&nm.isNotEmpty())presetName=nm;}
      const size_t headerOffset=jsonOffset+(size_t)jsonLen;
      const juce::uint32 compressedLen=juce::uint32(p[headerOffset])|(juce::uint32(p[headerOffset+1])<<8)|(juce::uint32(p[headerOffset+2])<<16)|(juce::uint32(p[headerOffset+3])<<24);
      const juce::uint32 version=juce::uint32(p[headerOffset+4])|(juce::uint32(p[headerOffset+5])<<8)|(juce::uint32(p[headerOffset+6])<<16)|(juce::uint32(p[headerOffset+7])<<24);
@@ -342,13 +342,13 @@ public:
   else if (ext == ".spf" || ext == ".spf2" || ext == ".sbf" || ext == ".swzip" || ext == ".nxs" || ext == ".nxp" || ext == ".nksf" || ext == ".nxe" || ext == ".nxp_config") {
    const bool isSpire=ext==".spf"||ext==".spf2"||ext==".sbf"||ext==".swzip";
    format=isSpire?"Reveal Sound Spire":"reFX Nexus / NKS";
-   auto applyJson=[&](const void* data,size_t len,const juce::String& prefix)->bool{
+   auto applyJson=[&](const void* data,size_t len,const juce::String& prefix,bool applyToEngine)->bool{
     if(len==0||len>8*1024*1024)return false;
     auto txt=juce::String::fromUTF8((const char*)data,(int)len);
     auto applyOne=[&](const juce::String& k0,const juce::var& val){
      const auto k=key(k0);if(!val.isDouble()&&!val.isInt()&&!val.isInt64()&&!val.isString())return;
      const float v=val.toString().getFloatValue();if(!std::isfinite(v))return;
-     fields.set(prefix+k0,val.toString());++parsed;
+     fields.set(prefix+k0,val.toString());++parsed;if(!applyToEngine)return;
      if(k=="env1att"||k=="ampattack"||k=="attack"){setActual("A",juce::jlimit(0.001f,2.0f,v));++applied;}
      else if(k=="env1dec"||k=="ampdecay"||k=="decay"){setActual("DEC",juce::jlimit(0.01f,4.0f,v));++applied;}
      else if(k=="env1sus"||k=="ampsustain"||k=="sustain"){setActual("SUS",juce::jlimit(0.0f,1.0f,v));++applied;}
@@ -401,21 +401,21 @@ public:
    bool decoded=false;
    if(ext==".swzip"||ext==".sbf"||ext==".nxe"){
     if(n>=4&&p[0]=='P'&&p[1]=='K'){
-     juce::ZipFile archive(file);int entries=archive.getNumEntries();int presetEntries=0;
+     juce::ZipFile archive(file);int entries=archive.getNumEntries();int presetEntries=0;bool selectedPreset=false;
      for(int z=0;z<entries;++z)if(auto*entry=archive.getEntry(z)){
       const auto name=entry->filename;fields.set((isSpire?"spire.archive.":"nexus.archive.")+juce::String(z),name);
       const auto lower=name.toLowerCase();
       const bool presetFile=lower.endsWith(".spf2")||lower.endsWith(".spf")||lower.endsWith(".nxp")||lower.endsWith(".nxs")||lower.endsWith(".nxp_config")||lower.endsWith(".json")||lower.endsWith(".xml")||lower.endsWith(".nxp_config");
-      if(!presetFile)continue;
+      if(!presetFile||lower.contains("manifest")||lower.contains("metadata"))continue;
       std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(z));
       if(!stream)continue;juce::MemoryBlock item;stream->readIntoMemoryBlock(item,8*1024*1024);
-      if(applyJson(item.getData(),item.getSize(),(isSpire?"spire.":"nexus.")+name+".")){++presetEntries;decoded=true;}
+      if(applyJson(item.getData(),item.getSize(),(isSpire?"spire.":"nexus.")+name+".",!selectedPreset)){++presetEntries;decoded=true;selectedPreset=true;}
      }
      status=juce::String(isSpire?"Spire-bank uitgepakt; ":"Nexus-expansion uitgepakt; ")+juce::String(entries)+" bestanden, "+juce::String(presetEntries)+" presetbestanden als JSON verwerkt";
      if(!decoded)notes.add("Archief is geopend en geïnventariseerd, maar bevatte geen herkenbare JSON-presets. Binaire interne presetrecords zijn nog niet gedecodeerd.");
     }else notes.add("Dit bank-/expansionbestand heeft geen herkenbare ZIP-container.");
    }else if(ext==".spf"||ext==".spf2"||ext==".nxp"||ext==".nxs"||ext==".nksf"||ext==".nxp_config"){
-    decoded=applyJson(bytes.getData(),bytes.getSize(),isSpire?"spire.":"nexus.");
+    decoded=applyJson(bytes.getData(),bytes.getSize(),isSpire?"spire.":"nexus.",true);
     if(!decoded){
      auto txt=juce::String::fromUTF8((const char*)p,(int)n);
      for(auto line:juce::StringArray::fromLines(txt)){line=line.trim();int eq=line.indexOfChar('=');if(eq<=0||eq>128)continue;auto k0=line.substring(0,eq).trim(),v0=line.substring(eq+1).trim();if(v0.isEmpty()||v0.length()>128)continue;fields.set((isSpire?"spire.":"nexus.")+k0,v0);++parsed;float v=v0.getFloatValue();auto k=key(k0);
