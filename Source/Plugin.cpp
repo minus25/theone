@@ -116,7 +116,7 @@ public:
      juce::MemoryInputStream compressed(p+60,chunkLength,false);
      juce::GZIPDecompressorInputStream decoder(&compressed,false,juce::GZIPDecompressorInputStream::zlibFormat);
      juce::MemoryBlock raw; decoder.readIntoMemoryBlock(raw,8*1024*1024);
-     if(raw.getSize()>0x3460+46*4) {
+     if(raw.getSize()>0x3460+299*4) {
       const auto* q=static_cast<const juce::uint8*>(raw.getData());
       auto getF=[&](size_t o){juce::uint32 bits=juce::uint32(q[o])|(juce::uint32(q[o+1])<<8)|(juce::uint32(q[o+2])<<16)|(juce::uint32(q[o+3])<<24);float v=0;std::memcpy(&v,&bits,4);return v;};
       for(int i=0;i<299;++i){float v=getF(0x3460+size_t(i)*4);if(std::isfinite(v))fields.set("serum1.param."+juce::String(i),juce::String(v,8));}
