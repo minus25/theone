@@ -21,6 +21,37 @@ jobs:
           if (-not $p) { throw "VST3 bundle not found" }
           New-Item -ItemType Directory -Force -Path package | Out-Null
           Copy-Item -LiteralPath $p.FullName -Destination package -Recurse
+          @'
+          $ErrorActionPreference = "Stop"
+          $source = Join-Path $PSScriptRoot "Universal Synth.vst3"
+          if (-not (Test-Path -LiteralPath $source)) { throw "Universal Synth.vst3 ontbreekt. Pak eerst het volledige ZIP-bestand uit." }
+          $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+              Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
+              exit
+          }
+          $targetRoot = Join-Path $env:CommonProgramFiles "VST3"
+          $target = Join-Path $targetRoot "Universal Synth.vst3"
+          New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
+          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+          Copy-Item -LiteralPath $source -Destination $target -Recurse
+          Write-Host "Universal Synth is geïnstalleerd in: $target" -ForegroundColor Green
+          Write-Host "Open FL Studio en voer Options > Manage plugins > Find installed plugins uit."
+          Read-Host "Druk op Enter om af te sluiten"
+          '@ | Set-Content -Path "package/Install-Universal-Synth.ps1" -Encoding utf8
+          @'
+          UNIVERSAL SYNTH - WINDOWS 64-BIT VST3
+
+          INSTALLEREN
+          1. Pak dit ZIP-bestand volledig uit.
+          2. Klik met rechts op Install-Universal-Synth.ps1 en kies 'Run with PowerShell'.
+          3. Bevestig de Windows-beheerdersmelding.
+          4. Open FL Studio > Options > Manage plugins > Find installed plugins.
+          5. Zoek 'Universal Synth' in de instrumentenlijst.
+
+          De plugin wordt geplaatst in C:\Program Files\Common Files\VST3.
+          Dit is een 64-bit Windows VST3-plugin.
+          '@ | Set-Content -Path "package/LEESMIJ.txt" -Encoding utf8
           $moduleInfo = Join-Path package "Universal Synth.vst3\Contents\Resources\moduleinfo.json"
           if (Test-Path $moduleInfo) {
             $content = Get-Content -LiteralPath $moduleInfo -Raw
